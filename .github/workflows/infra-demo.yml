@@ -41,6 +41,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  TF_VAR_packet_stats_bucket: ${{ vars.PACKET_STATS_BUCKET }}
   AWS_REGION: us-east-2
   TF_WORKING_DIR: terraform/demo
   # push events always run plan; dispatch uses the input

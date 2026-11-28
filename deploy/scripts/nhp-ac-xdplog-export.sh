@@ -39,6 +39,9 @@ case "${SSH_ORIGINAL_COMMAND:-}" in
     err "no command given"
     exit 64
     ;;
+  snapshot)
+    exec sudo -n /usr/local/bin/nhp-packet-counter --sample
+    ;;
   list)
     # Print one TSV line per main-log file, sorted by date ascending.
     # Filenames come straight from the directory; nothing else in this

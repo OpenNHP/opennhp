@@ -126,6 +126,7 @@ resource "aws_eip_association" "ac" {
 
 # nhp-relay (relay.opennhp.org + agent.opennhp.org)
 resource "aws_instance" "relay" {
+  iam_instance_profile   = var.packet_stats_bucket != "" ? aws_iam_instance_profile.packet_stats[0].name : null
   ami                    = data.aws_ami.amazon_linux_2023.id
   instance_type          = var.instance_type
   subnet_id              = aws_subnet.public.id

@@ -30,16 +30,21 @@ resource "aws_iam_role" "packet_stats" {
   }
 }
 
+# The organization guardrail reserves policy writes for operators.
+import {
+  for_each = var.packet_stats_bucket != "" ? toset(["writer"]) : toset([])
+  to       = aws_iam_role_policy.packet_stats[0]
+  id       = "opennhp-packet-stats-writer:opennhp-packet-stats-upload"
+}
+
 resource "aws_iam_role_policy" "packet_stats" {
-  count = var.packet_stats_bucket != "" ? 1 : 0
-  role  = aws_iam_role.packet_stats[0].id
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect   = "Allow", Action = ["s3:PutObject"],
-      Resource = "arn:aws:s3:::${var.packet_stats_bucket}/packet-input/opennhp/*"
-    }]
-  })
+  count  = var.packet_stats_bucket != "" ? 1 : 0
+  name   = "opennhp-packet-stats-upload"
+  role   = aws_iam_role.packet_stats[0].id
+  policy = file("${path.module}/bootstrap/packet-writer-boundary.json")
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "aws_iam_instance_profile" "packet_stats" {

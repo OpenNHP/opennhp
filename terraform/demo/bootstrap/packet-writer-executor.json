@@ -2,15 +2,13 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "ManageWriterWithoutBoundaryOrTrustEdits",
+      "Sid": "ReadWriterAndManageTags",
       "Effect": "Allow",
       "Action": [
         "iam:GetRole",
         "iam:TagRole",
         "iam:UntagRole",
         "iam:GetRolePolicy",
-        "iam:PutRolePolicy",
-        "iam:DeleteRolePolicy",
         "iam:ListRolePolicies",
         "iam:ListAttachedRolePolicies",
         "iam:ListInstanceProfilesForRole"
@@ -79,6 +77,15 @@
       "Sid": "OperatorOwnsWriterCreation",
       "Effect": "Deny",
       "Action": "iam:CreateRole",
+      "Resource": "arn:aws:iam::ACCOUNT_ID:role/opennhp-packet-stats-writer"
+    },
+    {
+      "Sid": "OperatorOwnsUploadPolicy",
+      "Effect": "Deny",
+      "Action": [
+        "iam:PutRolePolicy",
+        "iam:DeleteRolePolicy"
+      ],
       "Resource": "arn:aws:iam::ACCOUNT_ID:role/opennhp-packet-stats-writer"
     }
   ]

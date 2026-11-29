@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Keep sensitive Terraform plans in the versioned, private state bucket only."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+def command(*args):
+    return subprocess.run(args, check=True, capture_output=True).stdout
+
+
+def aws(*args):
+    return json.loads(command('aws', *args, '--output', 'json'))
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
+
+
+def reference(value):
+    ref = json.loads(value)
+    if set(ref) != {'run', 'attempt', 'version', 'sha256'}:
+        raise ValueError('Invalid plan reference fields')
+    if any(not isinstance(ref[k], str) or not re.fullmatch(r'[1-9][0-9]*', ref[k])
+           for k in ('run', 'attempt')):
+        raise ValueError('Invalid run or attempt')
+    if not isinstance(ref['version'], str) or not ref['version'] or ref['version'] == 'null':
+        raise ValueError('A versioned manifest is required')
+    if not isinstance(ref['sha256'], str) or not re.fullmatch('[0-9a-f]{64}', ref['sha256']):
+        raise ValueError('A reviewed manifest SHA256 is required')
+    return ref
+
+
+def private_bucket(bucket):
+    config = aws('s3api', 'get-public-access-block', '--bucket', bucket)['PublicAccessBlockConfiguration']
+    if not all(config.get(k) is True for k in ('BlockPublicAcls', 'IgnorePublicAcls',
+                                               'BlockPublicPolicy', 'RestrictPublicBuckets')):
+        raise ValueError('State bucket public access is not blocked')
+    if aws('s3api', 'get-bucket-policy-status', '--bucket', bucket)['PolicyStatus']['IsPublic']:
+        raise ValueError('State bucket policy is public')
+    if aws('s3api', 'get-bucket-versioning', '--bucket', bucket).get('Status') != 'Enabled':
+        raise ValueError('State bucket versioning is required')
+    rules = aws('s3api', 'get-bucket-encryption', '--bucket', bucket)['ServerSideEncryptionConfiguration']['Rules']
+    if not rules or any(r['ApplyServerSideEncryptionByDefault']['SSEAlgorithm'] != 'aws:kms' for r in rules):
+        raise ValueError('State bucket KMS encryption is required')
+
+
+def custody():
+    return {
+        'source': os.environ['GITHUB_SHA'],
+        'terraform': json.loads(command('terraform', 'version', '-json'))['terraform_version'],
+        'providers': digest(Path('.terraform.lock.hcl').read_bytes()),
+        'state': digest(canonical(json.loads(command('terraform', 'state', 'pull')))),
+        'secret_version': aws('secretsmanager', 'get-secret-value', '--secret-id', 'opennhp/demo',
+                              '--query', '{version:VersionId}')['version'],
+        'ports': [os.environ['OPEN_ALL_PORTS'], os.environ['OPEN_AC_ALL_PORTS']],
+    }
+
+
+def checked_manifest(data, ref, expected):
+    if digest(data) != ref['sha256']:
+        raise ValueError('Reviewed manifest hash mismatch')
+    manifest = json.loads(data)
+    if manifest['custody'] != expected or manifest['run'] != ref['run'] or manifest['attempt'] != ref['attempt']:
+        raise ValueError('Plan source, toolchain, state, CA or run custody changed')
+    if set(manifest['files']) != {'tfplan', 'tfplan.json'}:
+        raise ValueError('Both full plan files are required')
+    for item in manifest['files'].values():
+        if not item['version'] or item['version'] == 'null' or not re.fullmatch('[0-9a-f]{64}', item['sha256']):
+            raise ValueError('Invalid plan object version or hash')
+    return manifest
+
+
+def main(action):
+    os.umask(0o077)
+    bucket = os.environ['TF_STATE_BUCKET']
+    private_bucket(bucket)
+    if action == 'save':
+        run, attempt = os.environ['GITHUB_RUN_ID'], os.environ['GITHUB_RUN_ATTEMPT']
+        prefix = f'demo/reviewed-plans/{run}/{attempt}/'
+        manifest = {'run': run, 'attempt': attempt, 'custody': custody(), 'files': {}}
+        Path('tfplan.json').write_bytes(command('terraform', 'show', '-json', 'tfplan'))
+        for name in ('tfplan', 'tfplan.json'):
+            Path(name).chmod(0o600)
+            result = aws('s3api', 'put-object', '--bucket', bucket, '--key', prefix + name,
+                         '--body', name, '--server-side-encryption', 'aws:kms')
+            version = result.get('VersionId')
+            if not version or version == 'null':
+                raise ValueError('Plan object was not versioned')
+            manifest['files'][name] = {'version': version, 'sha256': digest(Path(name).read_bytes())}
+        data = canonical(manifest)
+        Path('manifest.json').write_bytes(data)
+        result = aws('s3api', 'put-object', '--bucket', bucket, '--key', prefix + 'manifest.json',
+                     '--body', 'manifest.json', '--server-side-encryption', 'aws:kms')
+        ref = reference(json.dumps({'run': run, 'attempt': attempt, 'version': result.get('VersionId'),
+                                    'sha256': digest(data)}))
+        print('Private plan reference (review both full files before apply): ' + json.dumps(ref))
+    elif action == 'load':
+        ref = reference(os.environ['REVIEWED_PLAN'])
+        prefix = f"demo/reviewed-plans/{ref['run']}/{ref['attempt']}/"
+        aws('s3api', 'get-object', '--bucket', bucket, '--key', prefix + 'manifest.json',
+            '--version-id', ref['version'], 'manifest.json')
+        manifest = checked_manifest(Path('manifest.json').read_bytes(), ref, custody())
+        for name, item in manifest['files'].items():
+            aws('s3api', 'get-object', '--bucket', bucket, '--key', prefix + name,
+                '--version-id', item['version'], name)
+            if digest(Path(name).read_bytes()) != item['sha256']:
+                raise ValueError('Plan file hash mismatch')
+        actual = json.loads(command('terraform', 'show', '-json', 'tfplan'))
+        if canonical(actual) != canonical(json.loads(Path('tfplan.json').read_bytes())):
+            raise ValueError('Saved binary and full JSON differ')
+        print('Verified exact reviewed plan, source, toolchain, state and CA custody')
+    else:
+        raise ValueError('Expected save or load')
+
+
+if __name__ == '__main__':
+    try:
+        main(sys.argv[1])
+    except (ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
+        # Terraform/provider stderr and plan JSON can contain credentials.
+        print(f'Private plan {sys.argv[1]} failed: {type(exc).__name__}', file=sys.stderr)
+        sys.exit(1)

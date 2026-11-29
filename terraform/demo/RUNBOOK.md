@@ -91,6 +91,36 @@ emergency/manual re-sync when the GitHub workflow path is unavailable.
 
 ---
 
+## Review and apply an exact private saved plan
+
+For changes that require full saved-plan review, dispatch `infra-demo` with
+`action=plan`, `retain_plan=true`, `sync_stealth_ca=false` and the intended port
+inputs. This writes the full sensitive binary and JSON into
+`demo/reviewed-plans/<run>/<attempt>/` in `TF_STATE_BUCKET`. It requires all four
+S3 public-access blocks, a non-public bucket policy, versioning and default KMS
+encryption. The workflow logs only a reference containing run, attempt, manifest
+object version and manifest SHA256. There are no public GitHub plan artifacts.
+The AWS role needs existing state-bucket read/write, version-read and KMS access.
+
+An authorized state-bucket reader must download that exact `manifest.json`
+version, verify its SHA256, then download **both** `tfplan` and `tfplan.json` at
+the versions in the manifest and verify both hashes. Use a private directory
+(`umask 077`); never copy file contents into GitHub, chat or public logs. Review
+all full JSON changes, source, Terraform version, provider-lock hash, state hash,
+secret VersionId and port inputs. Keep the full files available for review until
+the apply receipt is complete; remove these run-specific S3 object versions and
+local copies when the release no longer needs them. Do not delete state objects.
+
+After approval, dispatch `action=apply`, `confirm=confirm`, `reviewed_plan` set to
+the **exact logged reference JSON**, the same source ref and port inputs, and
+`sync_stealth_ca=false`. This restores only the reviewed object versions, checks
+all hashes and custody against the current runner, and verifies that the binary
+and full JSON agree. It skips both re-planning and DNS adoption. The existing
+new-host and live-XDP gates still run; Terraform also refuses stale saved state.
+A mismatch requires a new retained plan and review. Normal apply post-steps
+still run, including SSH host-key collection; this path is not a runtime or
+identity deployment approval.
+
 ## One-time migration: SSH deploy key out of Terraform state
 
 Until this migration runs, the SSH deploy private key is stored in plaintext

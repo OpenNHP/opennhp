@@ -24,6 +24,7 @@ class StealthCASyncTest(unittest.TestCase):
             cls.pairs.append((cert.read_text(), key.read_text()))
         workflow = Path(__file__).resolve().parents[2] / '.github/workflows/infra-demo.yml'
         step = workflow.read_text().split('      - name: Check or sync stealth CA\n', 1)[1]
+        assert '        shell: bash\n' in step.split('        run: |\n', 1)[0]
         body = step.split('        run: |\n', 1)[1].split('      - name: Fetch secrets', 1)[0]
         cls.script = textwrap.dedent(body).replace('${{ env.AWS_REGION }}', '$AWS_REGION')
         fake_aws = cls.root / 'aws'

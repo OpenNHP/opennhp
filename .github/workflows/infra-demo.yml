@@ -85,6 +85,7 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Check or sync stealth CA
+        shell: bash
         if: env.TF_ACTION != 'destroy'
         env:
           SYNC_STEALTH_CA: ${{ inputs.sync_stealth_ca }}

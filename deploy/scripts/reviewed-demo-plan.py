@@ -76,6 +76,15 @@ def custody():
     }
 
 
+def plan_secret_version(document):
+    resources = document['planned_values']['root_module']['resources']
+    versions = [r['values']['version_id'] for r in resources
+                if r['address'] == 'data.aws_secretsmanager_secret_version.demo']
+    if len(versions) != 1 or not isinstance(versions[0], str) or not versions[0]:
+        raise ValueError('Full plan must contain its actual demo secret version')
+    return versions[0]
+
+
 def checked_manifest(data, ref, expected):
     if digest(data) != ref['sha256']:
         raise ValueError('Reviewed manifest hash mismatch')
@@ -98,8 +107,11 @@ def main(action):
     if action == 'save':
         run, attempt = os.environ['GITHUB_RUN_ID'], os.environ['GITHUB_RUN_ATTEMPT']
         prefix = f'demo/reviewed-plans/{run}/{attempt}/'
-        manifest = {'run': run, 'attempt': attempt, 'custody': custody(), 'files': {}}
         Path('tfplan.json').write_bytes(command('terraform', 'show', '-json', 'tfplan'))
+        current = custody()
+        if plan_secret_version(json.loads(Path('tfplan.json').read_bytes())) != current['secret_version']:
+            raise ValueError('Demo secret changed after this plan read it; create a new plan')
+        manifest = {'run': run, 'attempt': attempt, 'custody': current, 'files': {}}
         for name in ('tfplan', 'tfplan.json'):
             Path(name).chmod(0o600)
             result = aws('s3api', 'put-object', '--bucket', bucket, '--key', prefix + name,
@@ -129,6 +141,8 @@ def main(action):
             if digest(Path(name).read_bytes()) != item['sha256']:
                 raise ValueError('Plan file hash mismatch')
         actual = json.loads(command('terraform', 'show', '-json', 'tfplan'))
+        if plan_secret_version(actual) != manifest['custody']['secret_version']:
+            raise ValueError('Plan secret version differs from reviewed custody')
         if canonical(actual) != canonical(json.loads(Path('tfplan.json').read_bytes())):
             raise ValueError('Saved binary and full JSON differ')
         Path('tfplan.json').unlink()
@@ -143,5 +157,6 @@ if __name__ == '__main__':
         main(sys.argv[1])
     except Exception as exc:
         # Terraform/provider stderr and plan JSON can contain credentials.
-        print(f'Private plan failed: {type(exc).__name__}', file=sys.stderr)
+        detail = str(exc) if type(exc) is ValueError else type(exc).__name__
+        print(f'Private plan failed: {detail}', file=sys.stderr)
         sys.exit(1)

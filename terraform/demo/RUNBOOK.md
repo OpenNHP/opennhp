@@ -123,7 +123,9 @@ version, verify its SHA256, then download **both** `tfplan` and `tfplan.json` at
 the versions in the manifest and verify both hashes. Use a private directory
 (`umask 077`); never copy file contents into GitHub, chat or public logs. Review
 all full JSON changes, source, Terraform version, provider-lock hash, state hash,
-secret VersionId and port inputs. Keep the full files available for review until
+secret VersionId read by the plan itself and port inputs. A secret change
+between planning and retention refuses publication; a change before restore
+also refuses apply. Keep the full files available for review until
 the apply receipt is complete; remove these run-specific S3 object versions and
 local copies when the release no longer needs them. Do not delete state objects.
 

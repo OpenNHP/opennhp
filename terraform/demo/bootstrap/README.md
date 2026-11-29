@@ -1,14 +1,16 @@
 # Packet writer native permissions
 
-The native executor currently has PowerUserAccess and cannot create the three
-packet-writer IAM resources. Do not grant general IAM write or unbounded
+The native executor has PowerUserAccess. OpenNHPGuardrails also denies
+CI policy writes, so an identity-policy Allow cannot enable PutRolePolicy.
+Do not grant general IAM write or unbounded
 PutRolePolicy/PassRole: those could turn a telemetry change into account access.
 
 These reviewed files are an operator bootstrap, separate from the normal
 native Terraform apply. No workload is changed by creating the boundary and
-adding the executor policy. The operator creates the fixed-trust writer; Terraform imports it, creates
-the profile/inline upload policy and attaches the profile to the relay through
-the reviewed saved plan.
+adding the executor policy. The operator creates the fixed-trust writer and its
+upload policy. Terraform
+imports both, creates the profile and attaches it to the relay through the
+reviewed saved plan. The existing organization guardrail stays unchanged.
 
 Before a permission change, review all three JSON files and the source commit. Use an
 authorized operator in the OpenNHP account. Capture the executor's existing
@@ -32,14 +34,19 @@ simulate its positive and negative cases before installation.
    packet-writer-trust.json and the recorded boundary ARN. Terraform uses that
    same trust file and imports this role by name; it cannot create a different
    trust. Read back the complete trust, boundary and role policies **before**
-   proceeding. Stop on any mismatch. No inline upload policy/profile is added
-   by this operator step. The fixed boundary alone grants no access.
+   proceeding. Stop on any mismatch. The fixed boundary alone grants no access.
+   Create the inline policy `opennhp-packet-stats-upload` on that writer using
+   packet-writer-boundary.json. This one file defines both the cap and the
+   identical Put-only grant. If the policy exists, require its complete JSON
+   to match; do not overwrite a different policy. Read back the policy before
+   proceeding. This adds no instance profile or association.
    Add the rendered packet-writer-executor.json as the native executor's inline
    policy `opennhp-packet-stats-bootstrap`. If that name exists, compare it and
    stop on any difference. Read it back and compare its complete JSON. Do not
    replace its existing PowerUserAccess policy or trust settings.
 3. Verify the native role cannot create or delete the writer, can manage only
-   the existing bounded role/profile, and can pass only that role to EC2.
+   the existing bounded role tags/profile, and can pass only that role to EC2.
+   Policy read is allowed; policy create/update/delete remains operator-only.
    Require denials for any role creation, other roles/profiles,
    PassRole to another service, boundary policy creation/version changes,
    boundary removal/replacement, writer trust changes and role/profile deletion.
@@ -48,7 +55,7 @@ simulate its positive and negative cases before installation.
    trust protection, even if a later identity policy is broader.
 4. Run a fresh native retained plan and review both full private plan files.
    Relative to the previous packet plan, the role is imported with its fixed
-   boundary/trust, two IAM resources are
+   boundary/trust plus exact inline upload policy; only the profile is
    created and the relay profile/metadata update stays in place. Terraform >=1.10
    matches the existing native workflow and S3 lockfile backend requirement.
    Require no other
@@ -62,7 +69,8 @@ simulate its positive and negative cases before installation.
 Rollback the running feature by stopping the collector and reverting the UI via
 reviewed normal release paths; retain counter watermarks and the bounded IAM
 resources. Full IAM decommission is a separate operator task: native role/profile
-deletion is explicitly denied and both Terraform resources use prevent_destroy.
+and policy deletion are explicitly denied. All three Terraform resources use
+prevent_destroy.
 Clearing the bucket variable or planning replacement fails before any apply.
 Disabling a live collector must not clear the bucket variable. Decommission
 requires a separately reviewed source change to the destroy guards and an
@@ -78,3 +86,11 @@ review. Retain existing executor policies, CA, SSH keys and state.
 
 AWS references: [permission-boundary condition](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html),
 [PassRole for EC2](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/permission-to-pass-iam-roles.html).
+
+The reviewed bootstrap must also pass a simulation of the **actual** native
+principal with organization policy evaluation, not just a custom-policy
+simulation. Use the real CI role ARN as aws:PrincipalArn and EC2 as
+iam:PassedToService where needed. Require policy-write denial plus profile
+creation, role read and EC2 PassRole allowance. A simulation remains indirect
+evidence; the native saved-plan apply and live upload must pass too. Do not
+relax OpenNHPGuardrails or widen the SSO-only deployment role's trust.

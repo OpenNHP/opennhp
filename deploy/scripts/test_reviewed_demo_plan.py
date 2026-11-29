@@ -22,6 +22,8 @@ class ReviewedPlanTest(unittest.TestCase):
                                    for n in ('tfplan', 'tfplan.json')}}
         self.full_json = plan.canonical({'prior_state': {'values': {'root_module': {'resources': [
             {'address': 'data.aws_secretsmanager_secret_version.demo', 'mode': 'data', 'values': {'version_id': 'CA-version'}}]}}},
+            'configuration': {'root_module': {'resources': [{'expressions': {
+                'ingress': {'references': ['var.first', 'var.second']}}}]}},
             'private': 'full-json'})
         self.data = plan.canonical(self.manifest)
         self.ref = {'run': '123', 'attempt': '1', 'version': 'manifest-version',
@@ -30,6 +32,44 @@ class ReviewedPlanTest(unittest.TestCase):
     def test_exact_reviewed_manifest(self):
         self.assertEqual(plan.checked_manifest(self.data, self.ref, self.custody), self.manifest)
         self.assertEqual(plan.reference(json.dumps(self.ref)), self.ref)
+
+    def test_plan_reference_order_is_not_a_binary_change(self):
+        resource = {'expressions': {'ingress': {'references': ['var.second', 'var.first']}}}
+        original = {'configuration': {'root_module': {
+            'resources': [copy.deepcopy(resource)],
+            'module_calls': {'child': {'module': {'resources': [copy.deepcopy(resource)]}}}}}}
+        rendered = copy.deepcopy(original)
+        module = rendered['configuration']['root_module']
+        module['resources'][0]['expressions']['ingress']['references'].reverse()
+        module['module_calls']['child']['module']['resources'][0]['expressions']['ingress']['references'].reverse()
+        self.assertNotEqual(plan.canonical(original), plan.canonical(rendered))
+        self.assertEqual(plan.canonical_plan(original), plan.canonical_plan(rendered))
+        self.assertEqual(original['configuration']['root_module']['resources'][0], resource)
+
+    def test_plan_values_and_order_still_have_to_match(self):
+        original = {'resource_changes': [{'change': {'after': {'references': ['first', 'second'], 'count': 1}}}],
+                    'output_changes': {'values': ['first', 'second']},
+                    'prior_state': {'values': ['first', 'second']},
+                    'configuration': {'root_module': {'resources': [{'expressions': {
+                        'policy': {'constant_value': {'references': ['first', 'second']}},
+                        'ingress': {'references': ['var.first', 'var.second']}}}]}}}
+        for target in ('resource_value', 'resource_order', 'output_order', 'state_order', 'constant_order', 'dependency'):
+            changed = copy.deepcopy(original)
+            values = changed['resource_changes'][0]['change']['after']
+            if target == 'resource_value':
+                values['count'] = 2
+            elif target == 'resource_order':
+                values['references'].reverse()
+            elif target == 'output_order':
+                changed['output_changes']['values'].reverse()
+            elif target == 'state_order':
+                changed['prior_state']['values'].reverse()
+            elif target == 'constant_order':
+                changed['configuration']['root_module']['resources'][0]['expressions']['policy']['constant_value']['references'].reverse()
+            else:
+                changed['configuration']['root_module']['resources'][0]['expressions']['ingress']['references'][0] = 'var.other'
+            with self.subTest(target=target):
+                self.assertNotEqual(plan.canonical_plan(original), plan.canonical_plan(changed))
 
     def test_each_custody_change_is_rejected(self):
         for field in self.custody:
@@ -155,8 +195,15 @@ class ReviewedPlanTest(unittest.TestCase):
                     ref = json.loads(output.call_args.args[0].split(': ', 1)[1])
                     Path('tfplan').unlink()
                     with patch.dict(os.environ, {'REVIEWED_PLAN': json.dumps(ref)}):
-                        plan.main('load')
+                        rendered = json.loads(self.full_json)
+                        rendered['configuration']['root_module']['resources'][0]['expressions']['ingress']['references'].reverse()
+                        with patch.object(plan, 'command', return_value=plan.canonical(rendered)):
+                            plan.main('load')
                         self.assertEqual(Path('tfplan').read_bytes(), b'private-binary')
+                        rendered['private'] = 'changed-value'
+                        with patch.object(plan, 'command', return_value=plan.canonical(rendered)):
+                            with self.assertRaises(ValueError):
+                                plan.main('load')
                         binary_key = next(k for k in objects if k[0].endswith('/tfplan'))
                         objects[binary_key] = b'changed-binary'
                         with self.assertRaises(ValueError):

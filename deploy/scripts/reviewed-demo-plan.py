@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Keep sensitive Terraform plans in the versioned, private state bucket only."""
+import copy
 import hashlib
 import json
 import os
@@ -23,6 +24,20 @@ def digest(data):
 
 def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
+
+
+def canonical_plan(value):
+    value = copy.deepcopy(value)
+    # Terraform can reorder dependency references when rendering the same binary.
+    def normalize(module):
+        for resource in module.get('resources', []):
+            for expression in resource.get('expressions', {}).values():
+                if 'references' in expression:
+                    expression['references'].sort()
+        for call in module.get('module_calls', {}).values():
+            normalize(call.get('module', {}))
+    normalize(value.get('configuration', {}).get('root_module', {}))
+    return canonical(value)
 
 
 def reference(value):
@@ -147,7 +162,7 @@ def main(action):
         actual = json.loads(command('terraform', 'show', '-json', 'tfplan'))
         if plan_secret_version(actual) != manifest['custody']['secret_version']:
             raise ValueError('Plan secret version differs from reviewed custody')
-        if canonical(actual) != canonical(json.loads(Path('tfplan.json').read_bytes())):
+        if canonical_plan(actual) != canonical_plan(json.loads(Path('tfplan.json').read_bytes())):
             raise ValueError('Saved binary and full JSON differ')
         Path('tfplan.json').unlink()
         Path('manifest.json').unlink()

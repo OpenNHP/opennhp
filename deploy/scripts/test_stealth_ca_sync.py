@@ -64,6 +64,8 @@ esac
                         result, wrote = self.run_guard(action, allowed, matching)
                         self.assertEqual(wrote, action == 'apply' and allowed and not matching)
                         self.assertEqual(result.returncode == 0, matching or allowed)
+                        if action == 'plan' and allowed and not matching:
+                            self.assertIn('::warning::', result.stdout)
                         if not matching and not allowed:
                             self.assertIn('cannot rotate CA keys', result.stderr)
 

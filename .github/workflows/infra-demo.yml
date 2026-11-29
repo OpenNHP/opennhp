@@ -20,7 +20,7 @@ on:
         required: false
         default: ''
       sync_stealth_ca:
-        description: 'Explicitly permit CA-key rotation from GitHub Secrets during apply; ordinary infrastructure changes must leave the CA unchanged.'
+        description: 'Explicitly permit CA provisioning or rotation from GitHub Secrets during apply; ordinary infrastructure changes must leave the CA unchanged.'
         required: false
         type: boolean
         default: false
@@ -167,11 +167,11 @@ jobs:
 
           if [ "$SYNC_STEALTH_CA" != "true" ]; then
             echo "ERROR: stealth CA differs; infrastructure changes cannot rotate CA keys." >&2
-            echo "Use sync_stealth_ca only for a separately authorized CA rotation." >&2
+            echo "Use sync_stealth_ca only for separately authorized CA provisioning or rotation." >&2
             exit 1
           fi
           if [ "$TF_ACTION" != "apply" ]; then
-            echo "CA rotation selected; plan is read-only and leaves the secret unchanged."
+            echo "::warning::CA sync selected; this read-only plan uses the existing AWS CA and does not show the pending CA change."
             exit 0
           fi
 

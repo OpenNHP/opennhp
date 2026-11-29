@@ -126,6 +126,7 @@ resource "aws_eip_association" "ac" {
 
 # nhp-relay (relay.opennhp.org + agent.opennhp.org)
 resource "aws_instance" "relay" {
+  iam_instance_profile   = var.packet_stats_bucket != "" ? aws_iam_instance_profile.packet_stats[0].name : null
   ami                    = data.aws_ami.amazon_linux_2023.id
   instance_type          = var.instance_type
   subnet_id              = aws_subnet.public.id
@@ -141,6 +142,12 @@ resource "aws_instance" "relay" {
   # the variable's comment in variables.tf — a *different* address here forces
   # a replacement.
   private_ip = var.relay_private_ip != "" ? var.relay_private_ip : null
+
+  metadata_options {
+    http_endpoint               = "enabled"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 1
+  }
 
   user_data = templatefile("${path.module}/userdata/relay.sh", {
     kernel_preparation_base64 = filebase64("${path.module}/../../scripts/prepare-kernel-containment.sh")

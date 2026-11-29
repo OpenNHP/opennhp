@@ -156,7 +156,7 @@ func TestAcV6TreePassesSshLikeTheV4Tree(t *testing.T) {
 		name string
 		body string
 	}{
-		{"the IPv4 tree", acFunctionBody(t, src, "static __always_inline int xdp_white_prog(")},
+		{"the IPv4 tree", acFunctionBody(t, src, "static __always_inline int filter_ingress(")},
 		{"the IPv6 tree", acFunctionBody(t, src, "static __always_inline int handle_ipv6(")},
 	}
 

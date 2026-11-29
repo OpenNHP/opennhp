@@ -811,7 +811,8 @@ by the deploy) and says so in the collect log either way.
   *forced command* attached to a dedicated ed25519 public key in
   `/home/ec2-user/.ssh/authorized_keys` (the path sshd reads — not
   `~/nhp-server/.ssh/...`, which nothing looks at). It accepts only `list`
-  (print date/size/mtime) and `get <YYYY-MM-DD>` (stream one log to stdout);
+  (print date/size/mtime), `get <YYYY-MM-DD>` (stream one log to stdout), and
+  `snapshot` (the fixed root-owned aggregate sampler; no arbitrary arguments);
   anything else (shell, scp, sftp, paths with `/`, dates that don't match
   `^\d{4}-\d{2}-\d{2}$`) is rejected at the script. The matching private key
   is `stats_collector_ssh_private_key` in `opennp/demo`; the public half is

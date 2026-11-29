@@ -681,8 +681,7 @@ static __always_inline int handle_ipv6(struct xdp_md *ctx, void *l3, void *data_
     return XDP_DROP;
 }
 
-SEC("xdp")
-static __always_inline int xdp_white_prog(struct xdp_md *ctx) {
+static __always_inline int filter_ingress(struct xdp_md *ctx) {
     void *data = (void *)(long)ctx->data;
     void *data_end = (void *)(long)ctx->data_end;
     struct ipv4_ct_tuple ct_key = {};
@@ -1343,6 +1342,29 @@ static __always_inline int xdp_white_prog(struct xdp_md *ctx) {
         return XDP_DROP;
     }
     return reject_unadmitted(ctx, iph, ct_key.sport, ct_key.dport, is_syn, is_ack, is_rst);
+}
+
+// Counts verdicts before audit sampling; each loaded map is a new collection generation.
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, __u64);
+} blocked_pkts SEC(".maps");
+
+static __always_inline int count_blocked_verdict(int verdict) {
+    if (verdict == XDP_DROP) {
+        __u32 key = 0;
+        __u64 *count = bpf_map_lookup_elem(&blocked_pkts, &key);
+        if (count)
+            (*count)++;
+    }
+    return verdict;
+}
+
+SEC("xdp")
+int xdp_white_prog(struct xdp_md *ctx) {
+    return count_blocked_verdict(filter_ingress(ctx));
 }
 
 char _license[] SEC("license") = "Dual BSD/GPL";

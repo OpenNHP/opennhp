@@ -143,6 +143,12 @@ resource "aws_instance" "relay" {
   # a replacement.
   private_ip = var.relay_private_ip != "" ? var.relay_private_ip : null
 
+  metadata_options {
+    http_endpoint               = "enabled"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 1
+  }
+
   user_data = templatefile("${path.module}/userdata/relay.sh", {
     kernel_preparation_base64 = filebase64("${path.module}/../../scripts/prepare-kernel-containment.sh")
     kernel_mitigation_base64  = filebase64("${path.module}/../../scripts/mitigate-cve-2026-98432.sh")

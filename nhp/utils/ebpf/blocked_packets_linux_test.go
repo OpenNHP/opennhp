@@ -17,12 +17,12 @@ func TestBlockedPacketsAreCountedOnceForBothIngressFilters(t *testing.T) {
 	} {
 		t.Run(component.directory, func(t *testing.T) {
 			path := filepath.Join("..", "..", "..", "release", component.directory, "etc", component.file)
-			spec, err := ebpf.LoadCollectionSpec(path)
-			if err != nil {
-				if os.IsNotExist(err) && os.Getenv("NHP_REQUIRE_BPF_TESTS") != "1" {
-					t.Skip("run make ebpf-objs first")
-				}
-				t.Fatal(err)
+			if _, statErr := os.Stat(path); os.IsNotExist(statErr) && !hasCaps(capBPF, capNetAdmin) {
+				t.Skip("run make ebpf-objs first")
+			}
+			spec, loadErr := ebpf.LoadCollectionSpec(path)
+			if loadErr != nil {
+				t.Fatal(loadErr)
 			}
 			for _, m := range spec.Maps {
 				m.Pinning = ebpf.PinNone
@@ -30,22 +30,17 @@ func TestBlockedPacketsAreCountedOnceForBothIngressFilters(t *testing.T) {
 					m.MaxEntries = 128
 				}
 			}
-			coll, err := ebpf.NewCollection(spec)
-			if err != nil {
-				if os.Getenv("NHP_REQUIRE_BPF_TESTS") == "1" {
-					t.Fatal(err)
-				}
-				t.Skipf("kernel BPF unavailable: %v", err)
-			}
+			coll, collectionErr := ebpf.NewCollection(spec)
+			requireCaps(t, collectionErr, "load blocked-packet counter filters", capBPF, capNetAdmin)
 			defer coll.Close()
 			prog := coll.Programs[component.program]
 			dropped := make([]byte, 14)
 			passed := make([]byte, 14)
 			passed[12], passed[13] = 0x08, 0x06
 			for i := 0; i < 2100; i++ {
-				verdict, _, err := prog.Test(dropped)
-				if err != nil || verdict != 1 {
-					t.Fatalf("drop: verdict=%d err=%v", verdict, err)
+				verdict, _, runErr := prog.Test(dropped)
+				if runErr != nil || verdict != 1 {
+					t.Fatalf("drop: verdict=%d err=%v", verdict, runErr)
 				}
 			}
 			verdict, _, err := prog.Test(passed)
@@ -53,8 +48,8 @@ func TestBlockedPacketsAreCountedOnceForBothIngressFilters(t *testing.T) {
 				t.Fatalf("ARP: verdict=%d err=%v", verdict, err)
 			}
 			var values []uint64
-			if err := coll.Maps["blocked_pkts"].Lookup(uint32(0), &values); err != nil {
-				t.Fatal(err)
+			if lookupErr := coll.Maps["blocked_pkts"].Lookup(uint32(0), &values); lookupErr != nil {
+				t.Fatal(lookupErr)
 			}
 			var total uint64
 			for _, value := range values {

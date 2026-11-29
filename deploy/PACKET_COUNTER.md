@@ -1,30 +1,49 @@
 # Aggregate packet export
 
-The new `blocked_pkts` map counts every final XDP_DROP once. The existing
-classified attack statistics and daily report stay unchanged. This broader
-metric is labelled “Packets blocked” on the consuming website.
+The new `blocked_pkts` map counts every final XDP_DROP once. Existing classified
+attack statistics and daily reports stay unchanged. A receiving service must
+call the broader metric “Packets blocked”, not attribute these packets to AI.
 
-Before deployment, configure PACKET_STATS_BUCKET in the repository, apply the
-reviewed optional relay instance profile, and deploy the consuming bucket's
-aggregate-only grant. Then run the normal deploy workflow. It installs a
-root-owned sampler on server and AC. The existing restricted stats key gains
-only `snapshot`, which invokes a fixed sampler command through a fixed sudoers
-entry. Shell, forwarding and arbitrary arguments remain unavailable.
+Export is opt-in. `PACKET_STATS_BUCKET` selects the private receiving bucket;
+`PACKET_STATS_REGION` selects its region (the workflow defaults to the demo
+region). The initial consumer is LayerV's combined public counter, operated by
+LayerV. It exposes only a total and observation time. Instance IDs, boot IDs
+and program load times stay in the consumer's private ingestion storage. This
+repository has no runtime dependency on a private consumer repository.
 
-The relay samples both hosts every ten seconds and uploads only a cumulative
-count, observation time, program load time and generation identity. It needs
-no access to the destination bucket's contents. The server and AC need no AWS
-credentials. Existing daily reporting continues independently. The shared
-sampler contract is also tested in layervai/nhp/scripts/test_packet_counter_export.py;
-keep the two exporter copies in sync when that wire contract changes.
+Apply `infra-demo` before `deploy-demo-v2`: the optional relay instance profile
+must exist, and relay metadata access must require IMDSv2 with hop limit one.
+The role can only PutObject under `packet-input/opennhp/*` in the selected
+bucket. It has no read, delete or public-counter write permission. As with any
+EC2 role, every process on the relay can obtain its credentials; IMDSv2 is not
+process isolation. Host compromise can forge telemetry or consume storage in
+this prefix. These statistics must never authorize application access.
 
-Qualification must check both ingress verdicts in-kernel, all existing filter
-rules, fixed-command rejection tests, IAM scope, distinct host/map generations,
-ten-second cadence and failed-upload service recovery. The consumer rejects
-OpenNHP program generations older than its frozen historical cutoff, so later
-daily totals must never be added to that historical baseline. Historical gaps
-and counts since a crashed map's last successful upload are omitted, never extrapolated.
+The deploy installs a root-owned sampler on server and AC, plus a sudoers entry
+validated in a temporary file before installation. Bootstrap and existing-host
+deploy both install bpftool. The existing from-address restricted stats key gains
+only `snapshot`, invoking the sampler with fixed arguments. Shell, forwarding
+and arbitrary arguments remain unavailable. The sampler reads only the active
+filter's aggregate map, requires IMDSv2 for its instance ID, and has no AWS upload
+function. Server and AC gain no AWS credentials. Key rotation revokes both the
+existing log reader and the fixed snapshot reader; update all forced-command
+entries and the relay's private key through the normal deploy workflow.
 
-Rollback by stopping nhp-packet-counter-relay and reverting the optional role
-and filter changes through the normal workflow. Keep the consumer's durable
-watermarks so replay cannot add an old generation again.
+The relay checks identities, count bounds, timezone-aware timestamps and size
+before uploading. One bad source or malformed configuration line does not stop
+the others. It retries on the next ten-second cycle and logs the failure with
+bounded diagnostics. Five one-second bpftool calls and two one-second metadata
+requests fit inside the twelve-second SSH deadline, including connection setup.
+The payload schema is `schemaVersion: 1`, `count`, `observedAt`, `startedAt`;
+instance and boot/map generation form its private object key. The receiving
+service must validate this contract independently, including its own size limit.
+
+Qualification must check both filters in-kernel, fixed-command rejection, the
+atomic sudoers installation, IAM scope, both host/map generations, ten-second
+cadence and failed-upload recovery. Freeze historical data before accepting new
+instrumented generations; never add later daily totals again. History gaps and
+counts since a crashed map's last successful upload are omitted, not estimated.
+
+Rollback by stopping nhp-packet-counter-relay and reverting the optional profile
+and filter changes through the normal workflow. Keep consumer watermarks so
+replay cannot add an old generation again.

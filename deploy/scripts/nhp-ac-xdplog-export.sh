@@ -15,6 +15,9 @@
 # is useless at the line.
 #
 # Allowed commands:
+#   snapshot
+#       Read aggregate counts through the fixed root-owned sampler. No arguments.
+#
 #   list
 #       Emit one TSV line per nhp_ac_xdp-YYYY-MM-DD.log file under
 #       $LOG_DIR, with date, size, mtime (epoch seconds).
@@ -96,7 +99,7 @@ case "${SSH_ORIGINAL_COMMAND:-}" in
     cat -- "$f"
     ;;
   *)
-    err "unknown command (allowed: list, get YYYY-MM-DD)"
+    err "unknown command (allowed: list, get YYYY-MM-DD, snapshot)"
     exit 64
     ;;
 esac

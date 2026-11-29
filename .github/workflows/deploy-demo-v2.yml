@@ -46,7 +46,6 @@ on:
         default: 'no'
 
 env:
-  TF_VAR_packet_stats_bucket: ${{ vars.PACKET_STATS_BUCKET }}
   AWS_REGION: us-east-2
   GO_VERSION: '1.26'
   GOMODULE: github.com/OpenNHP/opennhp/nhp
@@ -110,7 +109,7 @@ jobs:
           fetch-depth: 0
 
       - name: Test packet exporter
-        run: python3 -m unittest discover -s deploy/scripts -p test_packet_counter_export.py
+        run: python3 -m unittest discover -s deploy/scripts -p 'test_packet_counter*.py'
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -1753,7 +1752,7 @@ jobs:
       - name: Install nhp-xdplog-export.sh on nhp-server
         # Forced-command SSH handler the relay collector uses to read the
         # server's daily nhp_server_xdp-YYYY-MM-DD.log files. The handler
-        # accepts only `list` and `get <YYYY-MM-DD>`; everything else is
+        # accepts only `list`, `get <YYYY-MM-DD>` and `snapshot`; everything else is
         # refused. Lives in the same /home/ec2-user/nhp-server/etc dir as
         # the rest of the server config and ships with the deploy.
         #
@@ -1768,14 +1767,12 @@ jobs:
           scp repo/deploy/scripts/nhp-xdplog-export.sh nhp-server:/tmp/nhp-xdplog-export.sh
           ssh nhp-server "sudo install -m 0755 /tmp/nhp-xdplog-export.sh $REMOTE_DIR/etc/nhp-xdplog-export.sh && rm -f /tmp/nhp-xdplog-export.sh"
           echo "  installed: $REMOTE_DIR/etc/nhp-xdplog-export.sh"
-          scp repo/deploy/scripts/packet-counter-export.py nhp-server:/tmp/packet-counter-export.py
-          ssh nhp-server "sudo install -o root -g root -m 0755 /tmp/packet-counter-export.py /usr/local/bin/nhp-packet-counter && rm /tmp/packet-counter-export.py"
-          ssh nhp-server "echo 'ec2-user ALL=(root) NOPASSWD: /usr/local/bin/nhp-packet-counter --sample' | sudo tee /etc/sudoers.d/nhp-packet-counter >/dev/null && sudo chmod 0440 /etc/sudoers.d/nhp-packet-counter && sudo visudo -cf /etc/sudoers.d/nhp-packet-counter"
-
+          scp repo/deploy/scripts/packet-counter-export.py repo/deploy/scripts/install-packet-sampler.sh nhp-server:/tmp/
+          ssh nhp-server "sudo bash /tmp/install-packet-sampler.sh && rm -f /tmp/install-packet-sampler.sh /tmp/packet-counter-export.py"
 
       - name: Append stats-collector public key to authorized_keys
         # Grants the relay collector a read-only path to the server's daily
-        # XDP log: `list` and `get <YYYY-MM-DD>` through the forced command
+        # XDP log: `list`, `get <YYYY-MM-DD>` and the fixed `snapshot` command
         # installed in the previous step. Every other invocation (shell,
         # sftp, scp, `get ..`, `get 2026-1-1`) is rejected inside the script
         # and never reaches a syscall beyond the read().
@@ -3115,7 +3112,7 @@ jobs:
       - name: Install nhp-ac-xdplog-export.sh on nhp-ac
         # Forced-command SSH handler the relay collector uses to read the
         # AC's daily nhp_ac_xdp-YYYY-MM-DD.log files. Same contract as the
-        # server's: only `list` and `get <YYYY-MM-DD>`. Not tied to the
+        # server's: only `list`, `get <YYYY-MM-DD>` and `snapshot`. Not tied to the
         # daemon's lifecycle, so nhp-acd is not restarted for it.
         run: |
           set -euo pipefail
@@ -3123,10 +3120,8 @@ jobs:
           scp repo/deploy/scripts/nhp-ac-xdplog-export.sh nhp-ac:/tmp/nhp-ac-xdplog-export.sh
           ssh nhp-ac "mkdir -p $REMOTE_DIR/etc && install -m 0755 /tmp/nhp-ac-xdplog-export.sh $REMOTE_DIR/etc/nhp-ac-xdplog-export.sh && rm -f /tmp/nhp-ac-xdplog-export.sh"
           echo "  installed: $REMOTE_DIR/etc/nhp-ac-xdplog-export.sh"
-          scp repo/deploy/scripts/packet-counter-export.py nhp-ac:/tmp/packet-counter-export.py
-          ssh nhp-ac "sudo install -o root -g root -m 0755 /tmp/packet-counter-export.py /usr/local/bin/nhp-packet-counter && rm /tmp/packet-counter-export.py"
-          ssh nhp-ac "echo 'ec2-user ALL=(root) NOPASSWD: /usr/local/bin/nhp-packet-counter --sample' | sudo tee /etc/sudoers.d/nhp-packet-counter >/dev/null && sudo chmod 0440 /etc/sudoers.d/nhp-packet-counter && sudo visudo -cf /etc/sudoers.d/nhp-packet-counter"
-
+          scp repo/deploy/scripts/packet-counter-export.py repo/deploy/scripts/install-packet-sampler.sh nhp-ac:/tmp/
+          ssh nhp-ac "sudo bash /tmp/install-packet-sampler.sh && rm -f /tmp/install-packet-sampler.sh /tmp/packet-counter-export.py"
 
       - name: Append stats-collector public key to authorized_keys on nhp-ac
         # Same managed-line scheme as deploy-server (see the comments on that
@@ -4431,22 +4426,23 @@ jobs:
           ssh $SSH_OPTS $TARGET "rm -f /tmp/xdpstats-deploy-marker" || true
 
       - name: Install aggregate packet uploader
-        if: vars.PACKET_STATS_BUCKET != ''
+        if: vars.PACKET_STATS_BUCKET != '' && needs.deploy-ac.result == 'success'
         env:
           PACKET_STATS_BUCKET: ${{ vars.PACKET_STATS_BUCKET }}
+          PACKET_STATS_REGION: ${{ vars.PACKET_STATS_REGION || env.AWS_REGION }}
           RELAY_IP: ${{ needs.configure.outputs.relay_public_ip }}
         run: |
           set -euo pipefail
           [[ "$PACKET_STATS_BUCKET" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]]
+          [[ "$PACKET_STATS_REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]]
           TARGET="${{ env.DEPLOY_USER }}@$RELAY_IP"
           SSH_OPTS=(-i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o BatchMode=yes)
           scp "${SSH_OPTS[@]}" repo/deploy/scripts/packet-counter-export.py repo/deploy/scripts/packet-counter-relay.py repo/deploy/scripts/packet-counter-relay.service "$TARGET:/tmp/"
-          ssh "${SSH_OPTS[@]}" "$TARGET" "set -eu; command -v aws >/dev/null; command -v python3 >/dev/null; sudo install -o root -g root -m 0755 /tmp/packet-counter-export.py /usr/local/bin/nhp-packet-counter; sudo install -o root -g root -m 0755 /tmp/packet-counter-relay.py /usr/local/bin/nhp-packet-counter-relay; sudo install -o root -g root -m 0644 /tmp/packet-counter-relay.service /etc/systemd/system/nhp-packet-counter-relay.service; printf 'PACKET_STATS_BUCKET=%s\n' '$PACKET_STATS_BUCKET' | sudo tee /etc/nhp-packet-counter >/dev/null; sudo systemctl daemon-reload; sudo systemctl enable nhp-packet-counter-relay.service; sudo systemctl restart nhp-packet-counter-relay.service"
+          ssh "${SSH_OPTS[@]}" "$TARGET" "set -eu; command -v aws >/dev/null; command -v python3 >/dev/null; sudo install -o root -g root -m 0755 /tmp/packet-counter-export.py /usr/local/bin/nhp-packet-counter; sudo install -o root -g root -m 0755 /tmp/packet-counter-relay.py /usr/local/bin/nhp-packet-counter-relay; sudo install -o root -g root -m 0644 /tmp/packet-counter-relay.service /etc/systemd/system/nhp-packet-counter-relay.service; printf 'PACKET_STATS_BUCKET=%s\nPACKET_STATS_REGION=%s\n' '$PACKET_STATS_BUCKET' '$PACKET_STATS_REGION' | sudo tee /etc/nhp-packet-counter >/dev/null; sudo systemctl daemon-reload; sudo systemctl enable nhp-packet-counter-relay.service; sudo systemctl restart nhp-packet-counter-relay.service"
 
       - name: Cleanup
         if: always()
         run: rm -rf ~/.ssh
-
 
   # ─────────────────────────────────────────────────────────────
   # Job 7: Summary

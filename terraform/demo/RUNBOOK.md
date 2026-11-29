@@ -93,6 +93,21 @@ emergency/manual re-sync when the GitHub workflow path is unavailable.
 
 ## Review and apply an exact private saved plan
 
+**Both full files contain the entire `opennhp/demo` secret**, including CA,
+SSH, NHP, application and Cloudflare credentials, plus sensitive input variables.
+Reviewers require authorization to read all those secrets; state-bucket access
+alone is not review authorization. No new reader grants are added.
+
+Before retention, an authorized bucket operator must merge the rule in
+`reviewed-plan-lifecycle.json` into the bucket's existing lifecycle configuration
+without changing other rules. Read back and review the full lifecycle config:
+only `demo/reviewed-plans/` must be added; never expire Terraform state. The
+helper refuses retention and restore unless the exact prefix has enabled
+one-day current expiration and one-day noncurrent expiration, with no retained
+noncurrent-version count. S3 schedules deletion after those periods; it is not
+an immediate deletion guarantee. The current bucket has no lifecycle config, so
+this is a separately reviewed operator prerequisite, not an automatic mutation.
+
 For changes that require full saved-plan review, dispatch `infra-demo` with
 `action=plan`, `retain_plan=true`, `sync_stealth_ca=false` and the intended port
 inputs. This writes the full sensitive binary and JSON into
@@ -100,7 +115,8 @@ inputs. This writes the full sensitive binary and JSON into
 S3 public-access blocks, a non-public bucket policy, versioning and default KMS
 encryption. The workflow logs only a reference containing run, attempt, manifest
 object version and manifest SHA256. There are no public GitHub plan artifacts.
-The AWS role needs existing state-bucket read/write, version-read and KMS access.
+The AWS role needs existing state-bucket read/write, version-read, lifecycle-read
+and KMS access.
 
 An authorized state-bucket reader must download that exact `manifest.json`
 version, verify its SHA256, then download **both** `tfplan` and `tfplan.json` at
@@ -110,6 +126,13 @@ all full JSON changes, source, Terraform version, provider-lock hash, state hash
 secret VersionId and port inputs. Keep the full files available for review until
 the apply receipt is complete; remove these run-specific S3 object versions and
 local copies when the release no longer needs them. Do not delete state objects.
+
+Require the DNS adoption report to be clean. If it reports missing/adoptable
+records, fix that through a separate reviewed normal workflow and then create a
+new retained plan. A failed new-host/port gate deliberately retains no plan.
+Provider lock hashing binds what init resolved on the plan runner; the lock file
+is not committed here. A newer provider resolution fails closed and requires a
+fresh plan/review.
 
 After approval, dispatch `action=apply`, `confirm=confirm`, `reviewed_plan` set to
 the **exact logged reference JSON**, the same source ref and port inputs, and

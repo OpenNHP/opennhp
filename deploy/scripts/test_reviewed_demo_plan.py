@@ -82,6 +82,18 @@ class ReviewedPlanTest(unittest.TestCase):
             with patch.object(plan, 'aws', side_effect=bad), self.assertRaises(ValueError):
                 plan.private_bucket('test')
 
+    def test_automatic_expiry_covers_current_and_noncurrent_versions(self):
+        rule = {'Status': 'Enabled', 'Filter': {'Prefix': 'demo/reviewed-plans/'},
+                'Expiration': {'Days': 1}, 'NoncurrentVersionExpiration': {'NoncurrentDays': 1}}
+        with patch.object(plan, 'aws', return_value={'Rules': [rule]}):
+            plan.expiring_plans('test')
+        for field, value in [('Status', 'Disabled'), ('Filter', {'Prefix': 'demo/'}),
+                             ('Expiration', {}), ('NoncurrentVersionExpiration', {}),
+                             ('NoncurrentVersionExpiration', {'NoncurrentDays': 1, 'NewerNoncurrentVersions': 5})]:
+            with patch.object(plan, 'aws', return_value={'Rules': [{**rule, field: value}]}), \
+                 self.assertRaises(ValueError):
+                plan.expiring_plans('test')
+
     def test_save_load_and_modified_binary(self):
         objects = {}
         def fake_aws(*args):
@@ -106,7 +118,7 @@ class ReviewedPlanTest(unittest.TestCase):
                 Path('tfplan').write_bytes(b'private-binary')
                 with patch.dict(os.environ, {'TF_STATE_BUCKET': 'test', 'GITHUB_RUN_ID': '123',
                                               'GITHUB_RUN_ATTEMPT': '1'}), \
-                     patch.object(plan, 'private_bucket'), patch.object(plan, 'custody', return_value=self.custody), \
+                     patch.object(plan, 'private_bucket'), patch.object(plan, 'expiring_plans'), patch.object(plan, 'custody', return_value=self.custody), \
                      patch.object(plan, 'aws', side_effect=fake_aws), \
                      patch.object(plan, 'command', return_value=b'{"private":"full-json"}'), \
                      patch('builtins.print') as output:

@@ -53,6 +53,17 @@ def private_bucket(bucket):
         raise ValueError('State bucket KMS encryption is required')
 
 
+def expiring_plans(bucket):
+    rules = aws('s3api', 'get-bucket-lifecycle-configuration', '--bucket', bucket)['Rules']
+    for rule in rules:
+        if (rule.get('Status') == 'Enabled'
+                and rule.get('Filter') == {'Prefix': 'demo/reviewed-plans/'}
+                and rule.get('Expiration', {}).get('Days') == 1
+                and rule.get('NoncurrentVersionExpiration') == {'NoncurrentDays': 1}):
+            return
+    raise ValueError('Current and noncurrent private plans require automatic expiry')
+
+
 def custody():
     return {
         'source': os.environ['GITHUB_SHA'],
@@ -83,6 +94,7 @@ def main(action):
     os.umask(0o077)
     bucket = os.environ['TF_STATE_BUCKET']
     private_bucket(bucket)
+    expiring_plans(bucket)
     if action == 'save':
         run, attempt = os.environ['GITHUB_RUN_ID'], os.environ['GITHUB_RUN_ATTEMPT']
         prefix = f'demo/reviewed-plans/{run}/{attempt}/'
@@ -102,6 +114,8 @@ def main(action):
                      '--body', 'manifest.json', '--server-side-encryption', 'aws:kms')
         ref = reference(json.dumps({'run': run, 'attempt': attempt, 'version': result.get('VersionId'),
                                     'sha256': digest(data)}))
+        Path('tfplan.json').unlink()
+        Path('manifest.json').unlink()
         print('Private plan reference (review both full files before apply): ' + json.dumps(ref))
     elif action == 'load':
         ref = reference(os.environ['REVIEWED_PLAN'])
@@ -117,6 +131,8 @@ def main(action):
         actual = json.loads(command('terraform', 'show', '-json', 'tfplan'))
         if canonical(actual) != canonical(json.loads(Path('tfplan.json').read_bytes())):
             raise ValueError('Saved binary and full JSON differ')
+        Path('tfplan.json').unlink()
+        Path('manifest.json').unlink()
         print('Verified exact reviewed plan, source, toolchain, state and CA custody')
     else:
         raise ValueError('Expected save or load')
@@ -125,7 +141,7 @@ def main(action):
 if __name__ == '__main__':
     try:
         main(sys.argv[1])
-    except (ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
+    except Exception as exc:
         # Terraform/provider stderr and plan JSON can contain credentials.
-        print(f'Private plan {sys.argv[1]} failed: {type(exc).__name__}', file=sys.stderr)
+        print(f'Private plan failed: {type(exc).__name__}', file=sys.stderr)
         sys.exit(1)

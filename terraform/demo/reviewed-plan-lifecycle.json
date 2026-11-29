@@ -1,0 +1,9 @@
+{
+  "Rules": [{
+    "ID": "expire-private-reviewed-demo-plans",
+    "Status": "Enabled",
+    "Filter": {"Prefix": "demo/reviewed-plans/"},
+    "Expiration": {"Days": 1},
+    "NoncurrentVersionExpiration": {"NoncurrentDays": 1}
+  }]
+}

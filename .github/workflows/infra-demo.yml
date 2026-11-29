@@ -25,7 +25,7 @@ on:
         type: boolean
         default: false
       retain_plan:
-        description: 'Retain full plan files privately in the versioned, KMS-encrypted state bucket for exact review.'
+        description: 'Retain plans containing the FULL opennhp/demo secret in private, versioned, KMS-encrypted storage with automatic expiry. Secret-reader authorization required.'
         type: boolean
         default: false
       reviewed_plan:
@@ -567,6 +567,11 @@ jobs:
             --secret-string "$UPDATED"
 
           echo "SSH host keys (relay + server + ac) saved to AWS Secrets Manager"
+
+      - name: Remove local sensitive plan files
+        if: always()
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: rm -f tfplan tfplan.json plan.json manifest.json
 
       - name: Summary
         if: always()

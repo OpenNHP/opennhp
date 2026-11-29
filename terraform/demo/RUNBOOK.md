@@ -1739,8 +1739,11 @@ nhp-serverd
 
 The collector's SSH keypair (`stats_collector_ssh_*` in `opennhp/demo`) only
 runs the export script on the server side; shell, scp, sftp, and any other
-command are refused by `authorized_keys`. The forced-command script itself
-further restricts `get` to a strict `^\d{4}-\d{2}-\d{2}$` date with no path
+command are refused by `authorized_keys`. The optional live counter adds only `snapshot`, a fixed root-owned sampler
+with no caller-supplied arguments; it returns count and generation metadata,
+not packet records. Rotate the same collector key if either reader is
+compromised; deleting its managed authorized_keys entry disables both readers.
+The forced-command script itself further restricts `get` to a strict `^\d{4}-\d{2}-\d{2}$` date with no path
 separators. The relay reaches nhp-server through the existing
 relay→server SSH path (already in the XDP whitelist and security group);
 no firewall, capability, or `xdp.toml` change.

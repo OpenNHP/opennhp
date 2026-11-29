@@ -1,0 +1,42 @@
+"""Keep native IAM authority limited to the bounded telemetry writer."""
+import json
+from pathlib import Path
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+BOOTSTRAP = ROOT / 'terraform/demo/bootstrap'
+
+
+class PacketWriterPermissionsTest(unittest.TestCase):
+    def test_boundary_is_only_the_reviewed_production_upload_prefix(self):
+        boundary = json.loads((BOOTSTRAP / 'packet-writer-boundary.json').read_text())
+        self.assertEqual(boundary['Statement'], [{'Effect': 'Allow', 'Action': 's3:PutObject',
+            'Resource': 'arn:aws:s3:::layerv-stats-production/packet-input/opennhp/*'}])
+
+    def test_executor_cannot_broaden_writer_or_manage_other_roles(self):
+        policy = json.loads((BOOTSTRAP / 'packet-writer-executor.json').read_text())
+        statements = {s['Sid']: s for s in policy['Statement']}
+        role = 'arn:aws:iam::ACCOUNT_ID:role/opennhp-packet-stats-writer'
+        profile = 'arn:aws:iam::ACCOUNT_ID:instance-profile/opennhp-packet-stats-writer'
+        boundary = 'arn:aws:iam::ACCOUNT_ID:policy/opennhp-packet-stats-boundary'
+        for s in policy['Statement']:
+            self.assertIn(s['Resource'], (role, profile, boundary))
+            self.assertNotIn('NotAction', s)
+        create = statements['CreateBoundedWriterOnly']
+        self.assertEqual(create['Action'], 'iam:CreateRole')
+        self.assertEqual(create['Condition'], {'ArnEquals': {'iam:PermissionsBoundary': boundary}})
+        self.assertEqual(statements['PassBoundedWriterToEC2Only']['Condition'],
+                         {'StringEquals': {'iam:PassedToService': 'ec2.amazonaws.com'}})
+        self.assertEqual(statements['ProtectBoundaryPolicy']['Effect'], 'Deny')
+        self.assertEqual(set(statements['ProtectBoundaryPolicy']['Action']), {
+            'iam:CreatePolicy', 'iam:CreatePolicyVersion', 'iam:SetDefaultPolicyVersion',
+            'iam:DeletePolicyVersion', 'iam:DeletePolicy'})
+        self.assertEqual(statements['ProtectWriterBoundaryAndTrust']['Effect'], 'Deny')
+        self.assertEqual(set(statements['ProtectWriterBoundaryAndTrust']['Action']), {
+            'iam:PutRolePermissionsBoundary', 'iam:DeleteRolePermissionsBoundary', 'iam:UpdateAssumeRolePolicy'})
+        tf = (ROOT / 'terraform/demo/packet-stats.tf').read_text()
+        self.assertIn('permissions_boundary = "arn:aws:iam::${data.aws_caller_identity.packet_stats[0].account_id}:policy/opennhp-packet-stats-boundary"', tf)
+
+
+if __name__ == '__main__':
+    unittest.main()

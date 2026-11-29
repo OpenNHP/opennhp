@@ -19,7 +19,7 @@ EC2 role, every process on the relay can obtain its credentials; IMDSv2 is not
 process isolation. Host compromise can forge telemetry or consume storage in
 this prefix. These statistics must never authorize application access.
 
-The deploy installs a root-owned sampler on server and AC, plus a sudoers entry
+When export is enabled, a separate step after collector-key installation installs a root-owned sampler on server and AC, plus a sudoers entry
 validated in a temporary file before installation. Bootstrap and existing-host
 deploy both install bpftool. The existing from-address restricted stats key gains
 only `snapshot`, invoking the sampler with fixed arguments. Shell, forwarding
@@ -47,3 +47,9 @@ counts since a crashed map's last successful upload are omitted, not estimated.
 Rollback by stopping nhp-packet-counter-relay and reverting the optional profile
 and filter changes through the normal workflow. Keep consumer watermarks so
 replay cannot add an old generation again.
+
+Each source receives 8,640 SSH and fixed sudo snapshot calls per day at the
+ten-second cadence. Keep the existing journal and secure-log rotation enabled
+and check disk use during rollout. Current demo hosts use ens5; a host with a
+different ingress interface needs the sampler default and fixed sudo command
+updated together before rollout.

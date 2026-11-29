@@ -1767,8 +1767,6 @@ jobs:
           scp repo/deploy/scripts/nhp-xdplog-export.sh nhp-server:/tmp/nhp-xdplog-export.sh
           ssh nhp-server "sudo install -m 0755 /tmp/nhp-xdplog-export.sh $REMOTE_DIR/etc/nhp-xdplog-export.sh && rm -f /tmp/nhp-xdplog-export.sh"
           echo "  installed: $REMOTE_DIR/etc/nhp-xdplog-export.sh"
-          scp repo/deploy/scripts/packet-counter-export.py repo/deploy/scripts/install-packet-sampler.sh nhp-server:/tmp/
-          ssh nhp-server "sudo bash /tmp/install-packet-sampler.sh && rm -f /tmp/install-packet-sampler.sh /tmp/packet-counter-export.py"
 
       - name: Append stats-collector public key to authorized_keys
         # Grants the relay collector a read-only path to the server's daily
@@ -1898,6 +1896,13 @@ jobs:
           # step above rewrote a file containing. If it still authenticates,
           # CI has not been locked out.
           ssh nhp-server 'echo "  deploy key still authenticates; $(grep -cE "^[^#].*,(restrict|command=)" ~/.ssh/authorized_keys || true) restricted-key line(s)"'
+
+      - name: Install opt-in packet sampler on nhp-server
+        if: vars.PACKET_STATS_BUCKET != ''
+        run: |
+          set -euo pipefail
+          scp repo/deploy/scripts/packet-counter-export.py repo/deploy/scripts/install-packet-sampler.sh nhp-server:/tmp/
+          ssh nhp-server "sudo bash /tmp/install-packet-sampler.sh && rm -f /tmp/install-packet-sampler.sh /tmp/packet-counter-export.py"
 
       - name: Cleanup
         if: always()
@@ -3120,8 +3125,6 @@ jobs:
           scp repo/deploy/scripts/nhp-ac-xdplog-export.sh nhp-ac:/tmp/nhp-ac-xdplog-export.sh
           ssh nhp-ac "mkdir -p $REMOTE_DIR/etc && install -m 0755 /tmp/nhp-ac-xdplog-export.sh $REMOTE_DIR/etc/nhp-ac-xdplog-export.sh && rm -f /tmp/nhp-ac-xdplog-export.sh"
           echo "  installed: $REMOTE_DIR/etc/nhp-ac-xdplog-export.sh"
-          scp repo/deploy/scripts/packet-counter-export.py repo/deploy/scripts/install-packet-sampler.sh nhp-ac:/tmp/
-          ssh nhp-ac "sudo bash /tmp/install-packet-sampler.sh && rm -f /tmp/install-packet-sampler.sh /tmp/packet-counter-export.py"
 
       - name: Append stats-collector public key to authorized_keys on nhp-ac
         # Same managed-line scheme as deploy-server (see the comments on that
@@ -3188,6 +3191,13 @@ jobs:
           rm -f "$TMP" "$ENTRY"
           echo "  authorized_keys now has $(wc -l < "$AK") line(s)"
           REMOTE
+
+      - name: Install opt-in packet sampler on nhp-ac
+        if: vars.PACKET_STATS_BUCKET != ''
+        run: |
+          set -euo pipefail
+          scp repo/deploy/scripts/packet-counter-export.py repo/deploy/scripts/install-packet-sampler.sh nhp-ac:/tmp/
+          ssh nhp-ac "sudo bash /tmp/install-packet-sampler.sh && rm -f /tmp/install-packet-sampler.sh /tmp/packet-counter-export.py"
 
       - name: Cleanup
         if: always()
@@ -4426,7 +4436,7 @@ jobs:
           ssh $SSH_OPTS $TARGET "rm -f /tmp/xdpstats-deploy-marker" || true
 
       - name: Install aggregate packet uploader
-        if: vars.PACKET_STATS_BUCKET != '' && needs.deploy-ac.result == 'success'
+        if: vars.PACKET_STATS_BUCKET != ''
         env:
           PACKET_STATS_BUCKET: ${{ vars.PACKET_STATS_BUCKET }}
           PACKET_STATS_REGION: ${{ vars.PACKET_STATS_REGION || env.AWS_REGION }}
@@ -4447,7 +4457,6 @@ jobs:
   # ─────────────────────────────────────────────────────────────
   # Job 7: Summary
   # ─────────────────────────────────────────────────────────────
-
   summary:
     needs: [configure, deploy-relay, deploy-server, deploy-ac, deploy-jsagent, deploy-demoapp, deploy-xdpstats]
     if: always()

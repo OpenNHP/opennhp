@@ -2,7 +2,9 @@
 set -euo pipefail
 
 # The application deploy supplies the sampler; bootstrap installs the same dependency.
-dnf install -y bpftool
+if ! command -v bpftool >/dev/null; then
+  dnf install -y bpftool
+fi
 command -v bpftool >/dev/null
 install -o root -g root -m 0755 /tmp/packet-counter-export.py /usr/local/bin/nhp-packet-counter
 sudoers=$(mktemp)

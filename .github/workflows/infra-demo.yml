@@ -24,6 +24,14 @@ on:
         required: false
         type: boolean
         default: false
+      retain_plan:
+        description: 'Retain plans containing the FULL opennhp/demo secret in private, versioned, KMS-encrypted storage with automatic expiry. Secret-reader authorization required.'
+        type: boolean
+        default: false
+      reviewed_plan:
+        description: 'Apply this reviewed private plan reference JSON (run, attempt, version, sha256), without re-planning. Use the same source ref and port inputs.'
+        type: string
+        default: ''
       open_all_ports:
         description: 'Open the nhp-server security group to all ports (XDP is then the only inbound control). Off by default: the group stays narrow until you ask for it, because the filter is fail-open and the window around every deploy is unfiltered. Tick it once "Verify the XDP ingress filter attached" is green and you want scans to reach the NIC -- a packet the security group drops is never counted -- and untick it for the run that creates a new instance (the workflow refuses a new host with the group wide open).'
         required: false
@@ -74,6 +82,16 @@ jobs:
         run: |
           echo "ERROR: You must type 'confirm' to run ${{ env.TF_ACTION }}"
           exit 1
+
+      - name: Validate reviewed plan request
+        env:
+          REVIEWED_PLAN: ${{ inputs.reviewed_plan }}
+          SYNC_CA: ${{ inputs.sync_stealth_ca }}
+        run: |
+          if [ -n "$REVIEWED_PLAN" ] && { [ "$TF_ACTION" != apply ] || [ "$SYNC_CA" = true ]; }; then
+            echo '::error::A reviewed plan requires apply and cannot change CA custody.'
+            exit 1
+          fi
 
       - name: Checkout code
         uses: actions/checkout@v7
@@ -256,7 +274,16 @@ jobs:
             -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
             -backend-config="region=${{ env.AWS_REGION }}"
 
+      - name: Restore exact reviewed plan
+        if: inputs.reviewed_plan != ''
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        env:
+          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+          REVIEWED_PLAN: ${{ inputs.reviewed_plan }}
+        run: python3 "$GITHUB_WORKSPACE/deploy/scripts/reviewed-demo-plan.py" load
+
       - name: Terraform Plan
+        if: inputs.reviewed_plan == ''
         working-directory: ${{ env.TF_WORKING_DIR }}
         env:
           # Pass secrets via TF_VAR_* to keep them off the command line
@@ -325,7 +352,7 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/scripts/adopt-dns-records.sh" --report
 
       - name: Adopt DNS records that exist in Cloudflare but not in state
-        if: env.TF_ACTION == 'apply' && github.event.inputs.confirm == 'confirm'
+        if: env.TF_ACTION == 'apply' && github.event.inputs.confirm == 'confirm' && inputs.reviewed_plan == ''
         working-directory: ${{ env.TF_WORKING_DIR }}
         env:
           # The token reaches the script in its environment and reaches curl
@@ -373,6 +400,13 @@ jobs:
             echo "Untick open_ac_all_ports for this run, apply, run deploy-demo-v2, confirm the AC's XDP filter is attached, then re-run with it ticked." >&2
             exit 1
           fi
+
+      - name: Retain full plan privately for review
+        if: env.TF_ACTION == 'plan' && inputs.retain_plan
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        env:
+          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+        run: python3 "$GITHUB_WORKSPACE/deploy/scripts/reviewed-demo-plan.py" save
 
       # The refusal above only looks at the plan. Opening every port is safe
       # only while the filter is really attached on the existing host, because
@@ -533,6 +567,11 @@ jobs:
             --secret-string "$UPDATED"
 
           echo "SSH host keys (relay + server + ac) saved to AWS Secrets Manager"
+
+      - name: Remove local sensitive plan files
+        if: always()
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: rm -f tfplan tfplan.json plan.json manifest.json
 
       - name: Summary
         if: always()

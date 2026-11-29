@@ -77,9 +77,13 @@ def custody():
 
 
 def plan_secret_version(document):
-    resources = document['planned_values']['root_module']['resources']
+    address = 'data.aws_secretsmanager_secret_version.demo'
+    if any(r['address'] == address and 'read' in r['change']['actions']
+           for r in document.get('resource_changes', [])):
+        raise ValueError('Deferred secret read is not a version-pinned plan')
+    resources = document['prior_state']['values']['root_module']['resources']
     versions = [r['values']['version_id'] for r in resources
-                if r['address'] == 'data.aws_secretsmanager_secret_version.demo']
+                if r['address'] == address and r['mode'] == 'data']
     if len(versions) != 1 or not isinstance(versions[0], str) or not versions[0]:
         raise ValueError('Full plan must contain its actual demo secret version')
     return versions[0]

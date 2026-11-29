@@ -20,8 +20,8 @@ class ReviewedPlanTest(unittest.TestCase):
         self.manifest = {'run': '123', 'attempt': '1', 'custody': self.custody,
                          'files': {n: {'version': n + '-version', 'sha256': 'a' * 64}
                                    for n in ('tfplan', 'tfplan.json')}}
-        self.full_json = plan.canonical({'planned_values': {'root_module': {'resources': [
-            {'address': 'data.aws_secretsmanager_secret_version.demo', 'values': {'version_id': 'CA-version'}}]}},
+        self.full_json = plan.canonical({'prior_state': {'values': {'root_module': {'resources': [
+            {'address': 'data.aws_secretsmanager_secret_version.demo', 'mode': 'data', 'values': {'version_id': 'CA-version'}}]}}},
             'private': 'full-json'})
         self.data = plan.canonical(self.manifest)
         self.ref = {'run': '123', 'attempt': '1', 'version': 'manifest-version',
@@ -87,10 +87,25 @@ class ReviewedPlanTest(unittest.TestCase):
 
     def test_secret_custody_comes_from_the_plan(self):
         self.assertEqual(plan.plan_secret_version(json.loads(self.full_json)), 'CA-version')
+        deferred = json.loads(self.full_json)
+        deferred['resource_changes'] = [{'address': 'data.aws_secretsmanager_secret_version.demo',
+                                         'change': {'actions': ['read']}}]
+        with self.assertRaises(ValueError):
+            plan.plan_secret_version(deferred)
         for resources in ([], [{'address': 'data.aws_secretsmanager_secret_version.demo',
-                                'values': {'version_id': ''}}]):
+                                'mode': 'data', 'values': {'version_id': ''}}]):
             with self.assertRaises(ValueError):
-                plan.plan_secret_version({'planned_values': {'root_module': {'resources': resources}}})
+                plan.plan_secret_version({'prior_state': {'values': {'root_module': {'resources': resources}}}})
+
+    def test_real_terraform_refreshed_data_source_shape(self):
+        fixture = json.loads((Path(__file__).with_name('fixtures') / 'terraform-data-plan.json').read_text())
+        self.assertNotIn('resources', fixture['planned_values'].get('root_module', {}))
+        resource = fixture['prior_state']['values']['root_module']['resources'][0]
+        self.assertEqual(resource['mode'], 'data')
+        # AWS's resource has version_id directly; remote_state uses outputs.
+        resource['address'] = 'data.aws_secretsmanager_secret_version.demo'
+        resource['values']['version_id'] = resource['values']['outputs']['version_id']
+        self.assertEqual(plan.plan_secret_version(fixture), 'fixture-version')
 
     def test_automatic_expiry_covers_current_and_noncurrent_versions(self):
         rule = {'Status': 'Enabled', 'Filter': {'Prefix': 'demo/reviewed-plans/'},

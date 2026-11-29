@@ -76,7 +76,8 @@ certificate reaches expiry.
 ### Stealth CA upload paths
 
 The canonical path for syncing `stealth_ca_cert` and `stealth_ca_key` into AWS
-Secrets Manager is the `infra-demo` workflow during `action=apply`.
+Secrets Manager is the `infra-demo` workflow with `action=apply` and an
+explicit `sync_stealth_ca=true` selection for authorized provisioning or rotation.
 
 Use `scripts/upload-stealth-ca.sh` only for the initial bootstrap or an
 emergency/manual re-sync when the GitHub workflow path is unavailable.
@@ -2198,3 +2199,19 @@ sudo systemctl daemon-reload
 ```
 
 Restore MPTCP according to the host's normal policy. Do not flush any firewall table or ipset. Removing containment before the running kernel is fixed restores exposure.
+
+### CA custody during infrastructure changes
+
+Demo Infrastructure checks the GitHub and AWS CA values during both plan and
+apply. A mismatch fails before Terraform or any secret write by default. Select
+`sync_stealth_ca` only for separately authorized CA provisioning or rotation; it permits a
+write only during apply. A plan remains read-only even when that option is set.
+Keep it false for packet telemetry or image work. The workflow never prints CA
+material. An equality receipt proves only that comparison at that run; retain
+current secret-version and operator custody until apply and verification finish.
+
+A plan with CA sync selected still reads the existing AWS CA; it does not show
+the pending CA change. Review the fresh apply plan after an authorized CA sync.
+After an authorized emergency upload, verify the approved AWS CA and reconcile
+GitHub Secrets to that approved pair before ordinary plans resume. Do not select
+CA sync merely to make a mismatch check pass.

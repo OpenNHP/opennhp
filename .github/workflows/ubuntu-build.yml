@@ -50,8 +50,8 @@ jobs:
     # version from nhp/version/VERSION. If that file drifts from the released
     # version in .release-please-manifest.json, the pages advertise a stale
     # SDK — so fail here, before anything is built or deployed.
-    - name: Test packet exporter
-      run: python3 -m unittest discover -s deploy/scripts -p 'test_packet_counter*.py'
+    - name: Test deploy scripts
+      run: python3 -m unittest discover -s deploy/scripts -p 'test_*.py'
 
     - name: Check version sync
       run: bash scripts/check-version-sync.sh

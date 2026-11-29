@@ -949,8 +949,8 @@ run (triggered by the `deploy-demo-v2` workflow).
 | `demoapp_session_key` | same | demoapp `config.toml` `SessionKey`; signs the session cookie |
 | `cloudflare_api_token` | manually provisioned once | Terraform + certbot DNS-01 (`Zone:DNS:Edit` + `Zone:Zone:Read`) |
 | `cloudflare_zone_id` | same | Terraform DNS records for `opennhp.org` |
-| `stealth_ca_cert` | `infra-demo` workflow (from GitHub Secrets `STEALTH_CA_CERT`) | `tls_locally_signed_cert.demo_nhp` |
-| `stealth_ca_key` | `infra-demo` workflow (from GitHub Secrets `STEALTH_CA_KEY`) | `tls_locally_signed_cert.demo_nhp` |
+| `stealth_ca_cert` | `infra-demo action=apply sync_stealth_ca=true` (authorized provisioning/rotation from `STEALTH_CA_CERT`) | `tls_locally_signed_cert.demo_nhp` |
+| `stealth_ca_key` | `infra-demo action=apply sync_stealth_ca=true` (authorized provisioning/rotation from `STEALTH_CA_KEY`) | `tls_locally_signed_cert.demo_nhp` |
 | `ssh_deploy_private_key` | manually bootstrapped (see `terraform/demo/RUNBOOK.md`); never enters Terraform state | CI SSH into EC2 hosts |
 | `ssh_deploy_public_key` | derived in CI via `ssh-keygen -y` and passed as `TF_VAR_deploy_public_key` | `aws_key_pair.deploy` → `ec2-user` authorized keys |
 | `ssh_host_keys` | `infra-demo` workflow on `apply` | CI `known_hosts` for strict host key checking |

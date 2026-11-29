@@ -19,6 +19,11 @@ on:
         description: 'Type "confirm" for apply/destroy'
         required: false
         default: ''
+      sync_stealth_ca:
+        description: 'Explicitly permit CA provisioning or rotation from GitHub Secrets during apply; ordinary infrastructure changes must leave the CA unchanged.'
+        required: false
+        type: boolean
+        default: false
       open_all_ports:
         description: 'Open the nhp-server security group to all ports (XDP is then the only inbound control). Off by default: the group stays narrow until you ask for it, because the filter is fail-open and the window around every deploy is unfiltered. Tick it once "Verify the XDP ingress filter attached" is green and you want scans to reach the NIC -- a packet the security group drops is never counted -- and untick it for the run that creates a new instance (the workflow refuses a new host with the group wide open).'
         required: false
@@ -79,9 +84,11 @@ jobs:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: Sync stealth CA from GitHub Secrets to AWS Secrets Manager
-        if: env.TF_ACTION == 'apply'
+      - name: Check or sync stealth CA
+        shell: bash
+        if: env.TF_ACTION != 'destroy'
         env:
+          SYNC_STEALTH_CA: ${{ inputs.sync_stealth_ca }}
           STEALTH_CA_CERT: ${{ secrets.STEALTH_CA_CERT }}
           STEALTH_CA_KEY: ${{ secrets.STEALTH_CA_KEY }}
         run: |
@@ -91,7 +98,7 @@ jobs:
             exit 0
           fi
 
-          echo "Syncing stealth CA to AWS Secrets Manager..."
+          echo "Checking stealth CA custody..."
 
           # Fetch existing secret before merging in the stealth CA fields.
           # Explicitly check for errors to provide clear diagnostics if the
@@ -155,6 +162,17 @@ jobs:
           # Check if already synced (compare BOTH cert and key to catch partial updates)
           if cmp -s "$EXISTING_CERT_FILE" "$NEW_CERT_FILE" && cmp -s "$EXISTING_KEY_FILE" "$NEW_KEY_FILE"; then
             echo "Stealth CA already up to date in AWS Secrets Manager"
+            echo "Verified AWS secret version: $(jq -r .VersionId <<< "$SECRET_RESPONSE")"
+            exit 0
+          fi
+
+          if [ "$SYNC_STEALTH_CA" != "true" ]; then
+            echo "ERROR: stealth CA differs; infrastructure changes cannot rotate CA keys." >&2
+            echo "Use sync_stealth_ca only for separately authorized CA provisioning or rotation." >&2
+            exit 1
+          fi
+          if [ "$TF_ACTION" != "apply" ]; then
+            echo "::warning::CA sync selected; this read-only plan uses the existing AWS CA and does not show the pending CA change."
             exit 0
           fi
 

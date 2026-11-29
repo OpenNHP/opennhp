@@ -87,6 +87,17 @@ review. Retain existing executor policies, CA, SSH keys and state.
 AWS references: [permission-boundary condition](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html),
 [PassRole for EC2](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/permission-to-pass-iam-roles.html).
 
+For this rollout's owned #1911-to-#1912 transition, retain the actual installed
+executor policy's complete JSON and canonical SHA256 with the source commit.
+Require it to match the recorded #1911 installation exactly. After #1912 source
+approval, review the full narrowing diff: remove the two upload-policy Allow
+actions and add only their explicit Deny on the same writer role. Record both
+full documents/hashes and the approved source revisions before replacing it;
+stop on any other current policy. Read back the complete replacement. Rollback
+may restore only that recorded prior owned policy after confirming the installed
+replacement is still exact and reviewing the rollback; leave other policies,
+role trust, boundary and organization controls unchanged.
+
 The reviewed bootstrap must also pass a simulation of the **actual** native
 principal with organization policy evaluation, not just a custom-policy
 simulation. Use the real CI role ARN as aws:PrincipalArn and EC2 as

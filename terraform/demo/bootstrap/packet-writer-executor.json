@@ -2,17 +2,6 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "CreateBoundedWriterOnly",
-      "Effect": "Allow",
-      "Action": "iam:CreateRole",
-      "Resource": "arn:aws:iam::ACCOUNT_ID:role/opennhp-packet-stats-writer",
-      "Condition": {
-        "ArnEquals": {
-          "iam:PermissionsBoundary": "arn:aws:iam::ACCOUNT_ID:policy/opennhp-packet-stats-boundary"
-        }
-      }
-    },
-    {
       "Sid": "ManageWriterWithoutBoundaryOrTrustEdits",
       "Effect": "Allow",
       "Action": [
@@ -85,6 +74,12 @@
       "Effect": "Deny",
       "Action": "iam:DeleteInstanceProfile",
       "Resource": "arn:aws:iam::ACCOUNT_ID:instance-profile/opennhp-packet-stats-writer"
+    },
+    {
+      "Sid": "OperatorOwnsWriterCreation",
+      "Effect": "Deny",
+      "Action": "iam:CreateRole",
+      "Resource": "arn:aws:iam::ACCOUNT_ID:role/opennhp-packet-stats-writer"
     }
   ]
 }

@@ -1,5 +1,5 @@
 variable "packet_stats_bucket" {
-  description = "Aggregate-only upload bucket. Empty disables the live collector."
+  description = "Production aggregate upload bucket. Empty is valid only before bootstrap; stop the collector through its service, not by clearing this value."
   type        = string
   default     = ""
   validation {
@@ -12,15 +12,22 @@ data "aws_caller_identity" "packet_stats" {
   count = var.packet_stats_bucket != "" ? 1 : 0
 }
 
+# Creation is operator-only so the executor cannot choose an external trust.
+import {
+  for_each = var.packet_stats_bucket != "" ? toset(["writer"]) : toset([])
+  to       = aws_iam_role.packet_stats[0]
+  id       = "opennhp-packet-stats-writer"
+}
+
 resource "aws_iam_role" "packet_stats" {
   count = var.packet_stats_bucket != "" ? 1 : 0
   name  = "opennhp-packet-stats-writer"
   # The executor can manage this role but cannot broaden or remove its cap.
   permissions_boundary = "arn:aws:iam::${data.aws_caller_identity.packet_stats[0].account_id}:policy/opennhp-packet-stats-boundary"
-  assume_role_policy = jsonencode({
-    Version   = "2012-10-17"
-    Statement = [{ Effect = "Allow", Principal = { Service = "ec2.amazonaws.com" }, Action = "sts:AssumeRole" }]
-  })
+  assume_role_policy   = file("${path.module}/bootstrap/packet-writer-trust.json")
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "aws_iam_role_policy" "packet_stats" {
@@ -39,4 +46,7 @@ resource "aws_iam_instance_profile" "packet_stats" {
   count = var.packet_stats_bucket != "" ? 1 : 0
   name  = "opennhp-packet-stats-writer"
   role  = aws_iam_role.packet_stats[0].name
+  lifecycle {
+    prevent_destroy = true
+  }
 }

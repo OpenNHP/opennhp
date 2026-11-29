@@ -1,5 +1,6 @@
 """Keep native IAM authority limited to the bounded telemetry writer."""
 import json
+import re
 from pathlib import Path
 import unittest
 
@@ -22,9 +23,8 @@ class PacketWriterPermissionsTest(unittest.TestCase):
         for s in policy['Statement']:
             self.assertIn(s['Resource'], (role, profile, boundary))
             self.assertNotIn('NotAction', s)
-        create = statements['CreateBoundedWriterOnly']
-        self.assertEqual(create['Action'], 'iam:CreateRole')
-        self.assertEqual(create['Condition'], {'ArnEquals': {'iam:PermissionsBoundary': boundary}})
+        self.assertEqual(statements['OperatorOwnsWriterCreation']['Effect'], 'Deny')
+        self.assertEqual(statements['OperatorOwnsWriterCreation']['Action'], 'iam:CreateRole')
         self.assertEqual(statements['PassBoundedWriterToEC2Only']['Condition'],
                          {'StringEquals': {'iam:PassedToService': 'ec2.amazonaws.com'}})
         self.assertEqual(statements['ProtectBoundaryPolicy']['Effect'], 'Deny')
@@ -41,11 +41,18 @@ class PacketWriterPermissionsTest(unittest.TestCase):
         for s in policy['Statement']:
             if s['Effect'] == 'Allow':
                 actions = s['Action'] if isinstance(s['Action'], list) else [s['Action']]
+                self.assertNotIn('iam:CreateRole', actions)
                 self.assertNotIn('iam:DeleteRole', actions)
                 self.assertNotIn('iam:DeleteInstanceProfile', actions)
         tf = (ROOT / 'terraform/demo/packet-stats.tf').read_text()
         self.assertIn('var.packet_stats_bucket == "" || var.packet_stats_bucket == "layerv-stats-production"', tf)
-        self.assertIn('permissions_boundary = "arn:aws:iam::${data.aws_caller_identity.packet_stats[0].account_id}:policy/opennhp-packet-stats-boundary"', tf)
+        self.assertRegex(tf, r'permissions_boundary\s*=\s*"arn:aws:iam::\$\{data.aws_caller_identity.packet_stats\[0\].account_id\}:policy/opennhp-packet-stats-boundary"')
+        self.assertEqual(len(re.findall(r'prevent_destroy\s*=\s*true', tf)), 2)
+        self.assertRegex(tf, r'to\s*=\s*aws_iam_role.packet_stats\[0\]')
+        self.assertIn('file("${path.module}/bootstrap/packet-writer-trust.json")', tf)
+        trust = json.loads((BOOTSTRAP / 'packet-writer-trust.json').read_text())
+        self.assertEqual(trust['Statement'], [{'Effect': 'Allow', 'Principal': {'Service': 'ec2.amazonaws.com'},
+                                               'Action': 'sts:AssumeRole'}])
 
 
 if __name__ == '__main__':

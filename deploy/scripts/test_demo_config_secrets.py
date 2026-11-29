@@ -1,7 +1,10 @@
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('boundary', Path(__file__).with_name('demo-config-secrets.py'))
 boundary = importlib.util.module_from_spec(spec)
@@ -62,6 +65,24 @@ class ConfigSecretsTest(unittest.TestCase):
         for role in boundary.FIELDS:
             template = (root / f'deploy/config-templates/{role}/config.toml').read_text()
             self.assertIn(f'{boundary.private_field(role)} = "${{NHP_{role.upper()}_PRIVATE_KEY}}"', template)
+
+    def test_cli_pins_version_and_rejects_mismatched_response_before_write(self):
+        boundary.redact(self.root, self.secret, 'pinned-version')
+        before = {role: (self.root / role / 'config.toml').read_text() for role in boundary.FIELDS}
+        response = {'SecretString': json.dumps(self.secret), 'VersionId': 'wrong-version'}
+        with patch.object(boundary.sys, 'argv', ['script', 'restore', str(self.root), 'server']), patch.object(boundary.subprocess, 'run') as run:
+            run.return_value = SimpleNamespace(stdout=json.dumps(response).encode())
+            with self.assertRaises(ValueError):
+                boundary.main()
+            self.assertEqual(run.call_args.args[0][-2:], ['--version-id', 'pinned-version'])
+            for role in boundary.FIELDS:
+                self.assertEqual((self.root / role / 'config.toml').read_text(), before[role])
+            response['VersionId'] = 'pinned-version'
+            run.return_value = SimpleNamespace(stdout=json.dumps(response).encode())
+            boundary.main()
+            self.assertEqual((self.root / 'server/config.toml').read_text(), self.original['server'])
+            for role in ('ac', 'relay'):
+                self.assertEqual((self.root / role / 'config.toml').read_text(), before[role])
 
 
 if __name__ == '__main__':

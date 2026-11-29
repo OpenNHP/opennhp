@@ -34,7 +34,17 @@ class PacketWriterPermissionsTest(unittest.TestCase):
         self.assertEqual(statements['ProtectWriterBoundaryAndTrust']['Effect'], 'Deny')
         self.assertEqual(set(statements['ProtectWriterBoundaryAndTrust']['Action']), {
             'iam:PutRolePermissionsBoundary', 'iam:DeleteRolePermissionsBoundary', 'iam:UpdateAssumeRolePolicy'})
+        self.assertEqual(statements['PreventWriterRecreation']['Effect'], 'Deny')
+        self.assertEqual(statements['PreventWriterRecreation']['Action'], 'iam:DeleteRole')
+        self.assertEqual(statements['PreventProfileRecreation']['Effect'], 'Deny')
+        self.assertEqual(statements['PreventProfileRecreation']['Action'], 'iam:DeleteInstanceProfile')
+        for s in policy['Statement']:
+            if s['Effect'] == 'Allow':
+                actions = s['Action'] if isinstance(s['Action'], list) else [s['Action']]
+                self.assertNotIn('iam:DeleteRole', actions)
+                self.assertNotIn('iam:DeleteInstanceProfile', actions)
         tf = (ROOT / 'terraform/demo/packet-stats.tf').read_text()
+        self.assertIn('var.packet_stats_bucket == "" || var.packet_stats_bucket == "layerv-stats-production"', tf)
         self.assertIn('permissions_boundary = "arn:aws:iam::${data.aws_caller_identity.packet_stats[0].account_id}:policy/opennhp-packet-stats-boundary"', tf)
 
 

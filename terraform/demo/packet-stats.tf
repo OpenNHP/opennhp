@@ -3,8 +3,8 @@ variable "packet_stats_bucket" {
   type        = string
   default     = ""
   validation {
-    condition     = var.packet_stats_bucket == "" || can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.packet_stats_bucket))
-    error_message = "packet_stats_bucket must be an S3 bucket name."
+    condition     = var.packet_stats_bucket == "" || var.packet_stats_bucket == "layerv-stats-production"
+    error_message = "packet_stats_bucket must be empty or layerv-stats-production to match bootstrap/packet-writer-boundary.json."
   }
 }
 

@@ -17,7 +17,6 @@
       "Effect": "Allow",
       "Action": [
         "iam:GetRole",
-        "iam:DeleteRole",
         "iam:TagRole",
         "iam:UntagRole",
         "iam:GetRolePolicy",
@@ -35,7 +34,6 @@
       "Action": [
         "iam:CreateInstanceProfile",
         "iam:GetInstanceProfile",
-        "iam:DeleteInstanceProfile",
         "iam:AddRoleToInstanceProfile",
         "iam:RemoveRoleFromInstanceProfile",
         "iam:TagInstanceProfile",
@@ -75,6 +73,18 @@
         "iam:UpdateAssumeRolePolicy"
       ],
       "Resource": "arn:aws:iam::ACCOUNT_ID:role/opennhp-packet-stats-writer"
+    },
+    {
+      "Sid": "PreventWriterRecreation",
+      "Effect": "Deny",
+      "Action": "iam:DeleteRole",
+      "Resource": "arn:aws:iam::ACCOUNT_ID:role/opennhp-packet-stats-writer"
+    },
+    {
+      "Sid": "PreventProfileRecreation",
+      "Effect": "Deny",
+      "Action": "iam:DeleteInstanceProfile",
+      "Resource": "arn:aws:iam::ACCOUNT_ID:instance-profile/opennhp-packet-stats-writer"
     }
   ]
 }

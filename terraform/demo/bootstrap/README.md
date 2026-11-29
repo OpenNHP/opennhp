@@ -17,7 +17,11 @@ in packet-writer-executor.json with the verified current AWS account ID. Do not
 edit the S3 prefix. Validate the rendered policy with IAM Access Analyzer and
 simulate its positive and negative cases before installation.
 
-1. Create `opennhp-packet-stats-boundary` with packet-writer-boundary.json. If it
+1. First require the writer role/profile to be absent, or fully match the
+   reviewed EC2-only trust, fixed boundary and profile membership. A pre-existing
+   role without that exact boundary must stop for operator repair; native
+   boundary changes are denied. Capture the absence/readback receipt.
+   Create `opennhp-packet-stats-boundary` with packet-writer-boundary.json. If it
    already exists, do not overwrite it: read its default version and compare the
    entire policy to the reviewed file. Require no other policy versions and no
    other entities using it. Record ARN, default version, policy SHA256 and the
@@ -31,8 +35,9 @@ simulate its positive and negative cases before installation.
    boundary**, manage only its role/profile, and pass only that role to EC2.
    Require denials for a missing/different boundary, other roles/profiles,
    PassRole to another service, boundary policy creation/version changes,
-   boundary removal/replacement and writer trust changes. The explicit Deny
-   statements protect the boundary even if a later identity policy is broader.
+   boundary removal/replacement, writer trust changes and role/profile deletion. The explicit Deny
+   statements protect the boundary and prevent deletion/recreation from bypassing
+   trust protection, even if a later identity policy is broader.
 4. Run a fresh native retained plan and review both full private plan files.
    Relative to the previous packet plan, the only extra configuration is the
    writer's boundary ARN and read-only caller identity lookup. Require no other
@@ -43,14 +48,18 @@ simulate its positive and negative cases before installation.
    Compare the bootstrap executor policy again. Keep a receipt with hashes and
    exact policy versions; verify CA and deploy-key content stayed unchanged.
 
-Rollback the workload with a reviewed normal Terraform plan first. Stop the
-collector, remove the relay association, and remove the writer role/profile
-through Terraform; preserve counter watermarks. Remove only the bootstrap
-inline policy added above. Once no roles use the boundary and its versions still
-match the recorded receipt, the operator can delete that boundary. A boundary
-must not be removed while the role exists: its inline policy may have changed.
-A policy/version mismatch stops rollback for review. Retain existing executor
-policies, CA, SSH keys and state.
+Rollback the running feature by stopping the collector and reverting the UI via
+reviewed normal release paths; retain counter watermarks and the bounded IAM
+resources. Full IAM decommission is a separate operator task: native role/profile
+deletion is explicitly denied, so do not attempt a native destroy and expect an
+automatic rollback. First detach the relay through a reviewed source change that
+retains the IAM resources. Then an operator must review and apply the Terraform
+IAM deletion plan through an approved operator release path, with matching state
+custody. Remove only the bootstrap inline policy added above. Once no roles use
+the boundary and its versions still match the recorded receipt, the operator
+can delete that boundary. Never remove the boundary while its role exists: the
+inline policy may have changed. A policy/version mismatch stops decommission for
+review. Retain existing executor policies, CA, SSH keys and state.
 
 AWS references: [permission-boundary condition](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html),
 [PassRole for EC2](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/permission-to-pass-iam-roles.html).

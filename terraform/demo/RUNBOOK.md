@@ -2198,3 +2198,13 @@ sudo systemctl daemon-reload
 ```
 
 Restore MPTCP according to the host's normal policy. Do not flush any firewall table or ipset. Removing containment before the running kernel is fixed restores exposure.
+
+### CA custody during infrastructure changes
+
+Demo Infrastructure checks the GitHub and AWS CA values during both plan and
+apply. A mismatch fails before Terraform or any secret write by default. Select
+`sync_stealth_ca` only for a separately authorized CA rotation; it permits a
+write only during apply. A plan remains read-only even when that option is set.
+Keep it false for packet telemetry or image work. The workflow never prints CA
+material. An equality receipt proves only that comparison at that run; retain
+current secret-version and operator custody until apply and verification finish.

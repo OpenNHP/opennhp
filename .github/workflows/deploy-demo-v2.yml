@@ -109,7 +109,7 @@ jobs:
           fetch-depth: 0
 
       - name: Test packet exporter
-        run: python3 -m unittest discover -s deploy/scripts -p 'test_packet_counter*.py'
+        run: python3 -m unittest discover -s deploy/scripts -p 'test_*.py'
 
       - name: Set up Go
         uses: actions/setup-go@v7

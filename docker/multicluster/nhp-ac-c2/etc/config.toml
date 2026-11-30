@@ -5,6 +5,15 @@ DefaultCipherScheme = 1
 UserId = "agent-0"
 OrganizationId = "opennhp.org"
 LogLevel = 4
+# FailCloseOnServerLoss: what the AC does when every configured nhp-server
+# is unreachable. Only consulted in FilterMode 0 (iptables); XDP is unaffected.
+#   false (code default when omitted) - fail open. The AC installs
+#     unconditional ACCEPT rules on INPUT and FORWARD for 0.0.0.0/0.
+#   true (shipped choice) - fail closed. Existing firewall grants remain
+#     until they expire, and nothing new opens during the outage.
+# Restart the AC after changing this setting.
+FailCloseOnServerLoss = true
+
 [UserData]
 "ExampleKey0" = "StringValue"
 "ExampleKey1" = 1

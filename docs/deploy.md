@@ -121,8 +121,25 @@ To revert the iptables changes made by `iptables_default.sh`, run:
 
 #### 2.4.3 NHP-AC Configuration Files
 
-- Base configuration: [config.toml](https://github.com/OpenNHP/opennhp/tree/main/ac/main/etc/config.toml)
-- Server peer list: [server.toml](https://github.com/OpenNHP/opennhp/tree/main/ac/main/etc/server.toml)
+- Base configuration: [config.toml](https://github.com/OpenNHP/opennhp/blob/main/endpoints/ac/main/etc/config.toml)
+- Server peer list: [server.toml](https://github.com/OpenNHP/opennhp/blob/main/endpoints/ac/main/etc/server.toml)
+
+The shipped local AC configurations set `FailCloseOnServerLoss = true`. In
+`FilterMode = 0` (iptables), losing every configured NHP server then leaves the
+firewall rules alone: existing grants remain until their normal expiry, and no
+new access is authorized. If the field is absent, the application default is
+`false`; an explicit `false` also selects the previous fail-open behavior,
+which opens unconditional IPv4 INPUT and FORWARD rules during the outage.
+`FilterMode = 1` (XDP) is unaffected. Restart the AC after changing this setting.
+The setting does not install or repair the underlying firewall policy.
+
+An existing installation that keeps its effective configuration keeps its
+current choice. New shipped local configs select fail-closed; if you replace
+your `etc/config.toml` during an upgrade and want the old behavior, set
+`FailCloseOnServerLoss = false`. For an etcd-backed AC, the effective base
+configuration comes from etcd instead of the local file. Set
+`FailCloseOnServerLoss = true` under `[BaseConfig]` in the etcd value to select
+the same policy.
 
 ### 2.5 NHP-Agent Configuration and Deployment
 

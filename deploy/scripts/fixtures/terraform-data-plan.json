@@ -1,0 +1,119 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.17.2",
+  "planned_values": {
+    "outputs": {
+      "version_id": {
+        "sensitive": false,
+        "type": "string",
+        "value": "fixture-version"
+      }
+    },
+    "root_module": {}
+  },
+  "output_changes": {
+    "version_id": {
+      "actions": [
+        "create"
+      ],
+      "before": null,
+      "after": "fixture-version",
+      "after_unknown": false,
+      "before_sensitive": false,
+      "after_sensitive": false
+    }
+  },
+  "prior_state": {
+    "format_version": "1.0",
+    "terraform_version": "1.17.2",
+    "values": {
+      "outputs": {
+        "version_id": {
+          "sensitive": false,
+          "value": "fixture-version",
+          "type": "string"
+        }
+      },
+      "root_module": {
+        "resources": [
+          {
+            "address": "data.terraform_remote_state.demo",
+            "mode": "data",
+            "type": "terraform_remote_state",
+            "name": "demo",
+            "provider_name": "terraform.io/builtin/terraform",
+            "schema_version": 0,
+            "values": {
+              "backend": "local",
+              "config": {
+                "path": "source.tfstate"
+              },
+              "defaults": null,
+              "outputs": {
+                "version_id": "fixture-version"
+              },
+              "workspace": null
+            },
+            "sensitive_values": {
+              "config": {},
+              "outputs": {}
+            }
+          }
+        ]
+      }
+    }
+  },
+  "configuration": {
+    "provider_config": {
+      "terraform": {
+        "name": "terraform",
+        "full_name": "terraform.io/builtin/terraform"
+      }
+    },
+    "root_module": {
+      "outputs": {
+        "version_id": {
+          "expression": {
+            "references": [
+              "data.terraform_remote_state.demo.outputs.version_id",
+              "data.terraform_remote_state.demo.outputs",
+              "data.terraform_remote_state.demo"
+            ]
+          }
+        }
+      },
+      "resources": [
+        {
+          "address": "data.terraform_remote_state.demo",
+          "mode": "data",
+          "type": "terraform_remote_state",
+          "name": "demo",
+          "provider_config_key": "terraform",
+          "expressions": {
+            "backend": {
+              "constant_value": "local"
+            },
+            "config": {
+              "constant_value": {
+                "path": "source.tfstate"
+              }
+            }
+          },
+          "schema_version": 0
+        }
+      ]
+    }
+  },
+  "relevant_attributes": [
+    {
+      "resource": "data.terraform_remote_state.demo",
+      "attribute": [
+        "outputs"
+      ]
+    }
+  ],
+  "timestamp": "2026-11-29T05:35:30Z",
+  "applyable": true,
+  "complete": true,
+  "errored": false
+}

@@ -26,7 +26,7 @@ mkdir -p "$DEPLOY_PATH/logs"
 chown -R ec2-user:ec2-user "$DEPLOY_PATH"
 
 # Install certbot for TLS certificates
-dnf install -y certbot
+dnf install -y bpftool certbot
 
 # Create systemd service
 #

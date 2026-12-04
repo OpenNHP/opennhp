@@ -24,7 +24,7 @@ mkdir -p "$DEPLOY_PATH/logs"
 chown -R ec2-user:ec2-user "$DEPLOY_PATH"
 
 # Install certbot for TLS certificates
-dnf install -y certbot nginx
+dnf install -y bpftool certbot nginx
 
 # nhp-acd runs in eBPF/XDP mode, and endpoints/ac/ebpf/ebpfegine.go attaches the
 # egress program with link.AttachTCX - the kernel TCX / bpf_mprog API added in

@@ -1,0 +1,18 @@
+[Unit]
+Description=Publish exact XDP packet aggregates
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ec2-user
+EnvironmentFile=/etc/nhp-packet-counter
+ExecStart=/usr/bin/python3 /usr/local/bin/nhp-packet-counter-relay
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

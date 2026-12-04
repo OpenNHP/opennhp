@@ -108,6 +108,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Test deploy scripts
+        run: python3 -m unittest discover -s deploy/scripts -p 'test_*.py'
+
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
@@ -821,6 +824,9 @@ jobs:
           echo "Generated configs:"
           find ./artifact/configs -type f | sort
 
+      - name: Remove private keys before the shared artifact boundary
+        run: python3 deploy/scripts/demo-config-secrets.py redact ./artifact/configs
+
       - name: Upload configs
         uses: actions/upload-artifact@v7
         with:
@@ -889,6 +895,9 @@ jobs:
         uses: actions/checkout@v7
         with:
           path: repo
+
+      - name: Restore pinned relay private key after artifact download
+        run: python3 repo/deploy/scripts/demo-config-secrets.py restore ./configs relay
 
       - name: Apply and verify CVE-2026-98432 containment
         env:
@@ -1053,6 +1062,9 @@ jobs:
         with:
           name: nhp-demo-configs
           path: ./configs
+
+      - name: Restore pinned server private key after artifact download
+        run: python3 repo/deploy/scripts/demo-config-secrets.py restore ./configs server
 
       - name: Check this job's own SSH source is in the XDP whitelist
         # The whitelist about to be uploaded decides who may reach tcp/22 on
@@ -1749,7 +1761,7 @@ jobs:
       - name: Install nhp-xdplog-export.sh on nhp-server
         # Forced-command SSH handler the relay collector uses to read the
         # server's daily nhp_server_xdp-YYYY-MM-DD.log files. The handler
-        # accepts only `list` and `get <YYYY-MM-DD>`; everything else is
+        # accepts only `list`, `get <YYYY-MM-DD>` and `snapshot`; everything else is
         # refused. Lives in the same /home/ec2-user/nhp-server/etc dir as
         # the rest of the server config and ships with the deploy.
         #
@@ -1767,7 +1779,7 @@ jobs:
 
       - name: Append stats-collector public key to authorized_keys
         # Grants the relay collector a read-only path to the server's daily
-        # XDP log: `list` and `get <YYYY-MM-DD>` through the forced command
+        # XDP log: `list`, `get <YYYY-MM-DD>` and the fixed `snapshot` command
         # installed in the previous step. Every other invocation (shell,
         # sftp, scp, `get ..`, `get 2026-1-1`) is rejected inside the script
         # and never reaches a syscall beyond the read().
@@ -1894,6 +1906,13 @@ jobs:
           # CI has not been locked out.
           ssh nhp-server 'echo "  deploy key still authenticates; $(grep -cE "^[^#].*,(restrict|command=)" ~/.ssh/authorized_keys || true) restricted-key line(s)"'
 
+      - name: Install opt-in packet sampler on nhp-server
+        if: vars.PACKET_STATS_BUCKET != ''
+        run: |
+          set -euo pipefail
+          scp repo/deploy/scripts/packet-counter-export.py repo/deploy/scripts/install-packet-sampler.sh nhp-server:/tmp/
+          ssh nhp-server "sudo bash /tmp/install-packet-sampler.sh && rm -f /tmp/install-packet-sampler.sh /tmp/packet-counter-export.py"
+
       - name: Cleanup
         if: always()
         run: rm -rf ~/.ssh
@@ -1960,6 +1979,9 @@ jobs:
         uses: actions/checkout@v7
         with:
           path: repo
+
+      - name: Restore pinned ac private key after artifact download
+        run: python3 repo/deploy/scripts/demo-config-secrets.py restore ./configs ac
 
       - name: Apply and verify CVE-2026-98432 containment
         run: |
@@ -3107,7 +3129,7 @@ jobs:
       - name: Install nhp-ac-xdplog-export.sh on nhp-ac
         # Forced-command SSH handler the relay collector uses to read the
         # AC's daily nhp_ac_xdp-YYYY-MM-DD.log files. Same contract as the
-        # server's: only `list` and `get <YYYY-MM-DD>`. Not tied to the
+        # server's: only `list`, `get <YYYY-MM-DD>` and `snapshot`. Not tied to the
         # daemon's lifecycle, so nhp-acd is not restarted for it.
         run: |
           set -euo pipefail
@@ -3181,6 +3203,13 @@ jobs:
           rm -f "$TMP" "$ENTRY"
           echo "  authorized_keys now has $(wc -l < "$AK") line(s)"
           REMOTE
+
+      - name: Install opt-in packet sampler on nhp-ac
+        if: vars.PACKET_STATS_BUCKET != ''
+        run: |
+          set -euo pipefail
+          scp repo/deploy/scripts/packet-counter-export.py repo/deploy/scripts/install-packet-sampler.sh nhp-ac:/tmp/
+          ssh nhp-ac "sudo bash /tmp/install-packet-sampler.sh && rm -f /tmp/install-packet-sampler.sh /tmp/packet-counter-export.py"
 
       - name: Cleanup
         if: always()
@@ -4417,6 +4446,21 @@ jobs:
           fi
           ssh $SSH_OPTS $TARGET "systemctl list-timers xdpstats.timer --no-pager" || true
           ssh $SSH_OPTS $TARGET "rm -f /tmp/xdpstats-deploy-marker" || true
+
+      - name: Install aggregate packet uploader
+        if: vars.PACKET_STATS_BUCKET != ''
+        env:
+          PACKET_STATS_BUCKET: ${{ vars.PACKET_STATS_BUCKET }}
+          PACKET_STATS_REGION: ${{ vars.PACKET_STATS_REGION || env.AWS_REGION }}
+          RELAY_IP: ${{ needs.configure.outputs.relay_public_ip }}
+        run: |
+          set -euo pipefail
+          [[ "$PACKET_STATS_BUCKET" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]]
+          [[ "$PACKET_STATS_REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]]
+          TARGET="${{ env.DEPLOY_USER }}@$RELAY_IP"
+          SSH_OPTS=(-i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o BatchMode=yes)
+          scp "${SSH_OPTS[@]}" repo/deploy/scripts/packet-counter-export.py repo/deploy/scripts/packet-counter-relay.py repo/deploy/scripts/packet-counter-relay.service "$TARGET:/tmp/"
+          ssh "${SSH_OPTS[@]}" "$TARGET" "set -eu; command -v aws >/dev/null; command -v python3 >/dev/null; sudo install -o root -g root -m 0755 /tmp/packet-counter-export.py /usr/local/bin/nhp-packet-counter; sudo install -o root -g root -m 0755 /tmp/packet-counter-relay.py /usr/local/bin/nhp-packet-counter-relay; sudo install -o root -g root -m 0644 /tmp/packet-counter-relay.service /etc/systemd/system/nhp-packet-counter-relay.service; printf 'PACKET_STATS_BUCKET=%s\nPACKET_STATS_REGION=%s\n' '$PACKET_STATS_BUCKET' '$PACKET_STATS_REGION' | sudo tee /etc/nhp-packet-counter >/dev/null; sudo systemctl daemon-reload; sudo systemctl enable nhp-packet-counter-relay.service; sudo systemctl restart nhp-packet-counter-relay.service"
 
       - name: Cleanup
         if: always()

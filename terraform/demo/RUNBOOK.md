@@ -76,7 +76,8 @@ certificate reaches expiry.
 ### Stealth CA upload paths
 
 The canonical path for syncing `stealth_ca_cert` and `stealth_ca_key` into AWS
-Secrets Manager is the `infra-demo` workflow during `action=apply`.
+Secrets Manager is the `infra-demo` workflow with `action=apply` and an
+explicit `sync_stealth_ca=true` selection for authorized provisioning or rotation.
 
 Use `scripts/upload-stealth-ca.sh` only for the initial bootstrap or an
 emergency/manual re-sync when the GitHub workflow path is unavailable.
@@ -89,6 +90,61 @@ emergency/manual re-sync when the GitHub workflow path is unavailable.
 | `stealth_ca_key` | `infra-demo` workflow (from GitHub Secrets) | `tls_locally_signed_cert.demo_nhp` |
 
 ---
+
+## Review and apply an exact private saved plan
+
+**Both full files contain the entire `opennhp/demo` secret**, including CA,
+SSH, NHP, application and Cloudflare credentials, plus sensitive input variables.
+Reviewers require authorization to read all those secrets; state-bucket access
+alone is not review authorization. No new reader grants are added.
+
+Before retention, an authorized bucket operator must merge the rule in
+`reviewed-plan-lifecycle.json` into the bucket's existing lifecycle configuration
+without changing other rules. Read back and review the full lifecycle config:
+only `demo/reviewed-plans/` must be added; never expire Terraform state. The
+helper refuses retention and restore unless the exact prefix has enabled
+one-day current expiration and one-day noncurrent expiration, with no retained
+noncurrent-version count. S3 schedules deletion after those periods; it is not
+an immediate deletion guarantee. The current bucket has no lifecycle config, so
+this is a separately reviewed operator prerequisite, not an automatic mutation.
+
+For changes that require full saved-plan review, dispatch `infra-demo` with
+`action=plan`, `retain_plan=true`, `sync_stealth_ca=false` and the intended port
+inputs. This writes the full sensitive binary and JSON into
+`demo/reviewed-plans/<run>/<attempt>/` in `TF_STATE_BUCKET`. It requires all four
+S3 public-access blocks, a non-public bucket policy, versioning and default KMS
+encryption. The workflow logs only a reference containing run, attempt, manifest
+object version and manifest SHA256. There are no public GitHub plan artifacts.
+The AWS role needs existing state-bucket read/write, version-read, lifecycle-read
+and KMS access.
+
+An authorized state-bucket reader must download that exact `manifest.json`
+version, verify its SHA256, then download **both** `tfplan` and `tfplan.json` at
+the versions in the manifest and verify both hashes. Use a private directory
+(`umask 077`); never copy file contents into GitHub, chat or public logs. Review
+all full JSON changes, source, Terraform version, provider-lock hash, state hash,
+secret VersionId read by the plan itself and port inputs. A secret change
+between planning and retention refuses publication; a change before restore
+also refuses apply. Keep the full files available for review until
+the apply receipt is complete; remove these run-specific S3 object versions and
+local copies when the release no longer needs them. Do not delete state objects.
+
+Require the DNS adoption report to be clean. If it reports missing/adoptable
+records, fix that through a separate reviewed normal workflow and then create a
+new retained plan. A failed new-host/port gate deliberately retains no plan.
+Provider lock hashing binds what init resolved on the plan runner; the lock file
+is not committed here. A newer provider resolution fails closed and requires a
+fresh plan/review.
+
+After approval, dispatch `action=apply`, `confirm=confirm`, `reviewed_plan` set to
+the **exact logged reference JSON**, the same source ref and port inputs, and
+`sync_stealth_ca=false`. This restores only the reviewed object versions, checks
+all hashes and custody against the current runner, and verifies that the binary
+and full JSON agree. It skips both re-planning and DNS adoption. The existing
+new-host and live-XDP gates still run; Terraform also refuses stale saved state.
+A mismatch requires a new retained plan and review. Normal apply post-steps
+still run, including SSH host-key collection; this path is not a runtime or
+identity deployment approval.
 
 ## One-time migration: SSH deploy key out of Terraform state
 
@@ -1583,7 +1639,25 @@ scan-report knobs are set.
 
 `data.aws_ami.amazon_linux_2023` selects the reviewed image ID and version in
 `ami.tf`, including deprecated images so deprecation does not block security
-rollback plans. `aws_instance.ami` is ForceNew. Without a lifecycle guard, a
+rollback plans. The pin names the encrypted private copy owned by the demo account
+of AWS image `ami-0bdaca0026bed499d`. Keep its backing snapshot
+and private launch permissions for supported rollback. The expected boot is
+`6.12.115-140.210.amzn2023.x86_64` with the matching `kernel6.12` RPM;
+two isolated authenticated boots on 2026-11-28 verified this pair, the default
+kernel and the sole boot file, with distinct boot IDs. The temporary instances,
+root volumes, security groups and one-use keys were removed. App, customer,
+identity and supported rollback gates still apply. The encrypted snapshot uses
+the demo account's enabled AWS-managed KMS key; no customer-managed key policy
+or grant was added. Keep the image and backing snapshot retained.
+The former source comment incorrectly predicted `6.12.113` for the same AWS
+source image. The copied image actually boots `6.12.115`; the helper retains the
+previous fixed `6.12.113` pair for hosts that run it. AWS advisory
+[ALAS2023-2026-3335](https://alas.aws.amazon.com/AL2023/ALAS2023-2026-3335.html)
+fixes this CVE in `6.12.113`; the later
+[20261112 release](https://docs.aws.amazon.com/linux/al2023/release-notes/relnotes-2023.12.20261112.html)
+includes `kernel6.12-6.12.115-140.210.amzn2023`. A boot-entry screenshot is not
+running-kernel or owning-package proof.
+`aws_instance.ami` is ForceNew. Without a lifecycle guard, a
 later reviewed image pin would replace all three hosts on the next `apply`. The relay's private address is not pinned
 by default, so a replaced relay comes back on a new address that the server's
 live XDP whitelist does not contain — and the deploy that would fix the list
@@ -1721,8 +1795,11 @@ nhp-serverd
 
 The collector's SSH keypair (`stats_collector_ssh_*` in `opennhp/demo`) only
 runs the export script on the server side; shell, scp, sftp, and any other
-command are refused by `authorized_keys`. The forced-command script itself
-further restricts `get` to a strict `^\d{4}-\d{2}-\d{2}$` date with no path
+command are refused by `authorized_keys`. The optional live counter adds only `snapshot`, a fixed root-owned sampler
+with no caller-supplied arguments; it returns count and generation metadata,
+not packet records. Rotate the same collector key if either reader is
+compromised; deleting its managed authorized_keys entry disables both readers.
+The forced-command script itself further restricts `get` to a strict `^\d{4}-\d{2}-\d{2}$` date with no path
 separators. The relay reaches nhp-server through the existing
 relay→server SSH path (already in the XDP whitelist and security group);
 no firewall, capability, or `xdp.toml` change.
@@ -2177,3 +2254,19 @@ sudo systemctl daemon-reload
 ```
 
 Restore MPTCP according to the host's normal policy. Do not flush any firewall table or ipset. Removing containment before the running kernel is fixed restores exposure.
+
+### CA custody during infrastructure changes
+
+Demo Infrastructure checks the GitHub and AWS CA values during both plan and
+apply. A mismatch fails before Terraform or any secret write by default. Select
+`sync_stealth_ca` only for separately authorized CA provisioning or rotation; it permits a
+write only during apply. A plan remains read-only even when that option is set.
+Keep it false for packet telemetry or image work. The workflow never prints CA
+material. An equality receipt proves only that comparison at that run; retain
+current secret-version and operator custody until apply and verification finish.
+
+A plan with CA sync selected still reads the existing AWS CA; it does not show
+the pending CA change. Review the fresh apply plan after an authorized CA sync.
+After an authorized emergency upload, verify the approved AWS CA and reconcile
+GitHub Secrets to that approved pair before ordinary plans resume. Do not select
+CA sync merely to make a mismatch check pass.

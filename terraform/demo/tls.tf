@@ -7,7 +7,8 @@
 # This generates a server certificate for demo.nhp signed by that CA.
 #
 # PREREQUISITE: STEALTH_CA_CERT and STEALTH_CA_KEY must be configured in GitHub
-# Secrets and synced to AWS Secrets Manager via the infra-demo workflow before
+# Secrets and explicitly provisioned in AWS via infra-demo action=apply with
+# sync_stealth_ca=true (or the documented bootstrap uploader) before
 # these resources can be created. If the secrets are not present, these
 # resources are skipped (count = 0) to allow terraform plan/apply to succeed.
 # =============================================================================

@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+* **ac:** the four shipped local AC configurations now set `FailCloseOnServerLoss = true`. In iptables mode, an AC that loses every configured NHP server keeps its firewall rules instead of opening IPv4 INPUT and FORWARD; existing grants remain until their normal expiry. The application default when this field is absent remains fail-open, and XDP mode is unaffected. These local configs select fail-closed; if you replace your `config.toml` during an upgrade and want the old behavior, set `FailCloseOnServerLoss = false` and restart the AC. Etcd-backed ACs must set the option in their remote `[BaseConfig]` separately.
+
 * **ac:** with `IpPassMode = 1` (`PASS_KNOCKIP_WITH_RANGE`) and the eBPF/XDP filter, a knock for a port of the addresses around the peer now opens **that** port, and a knock for any port now opens any port.
   The two shapes that mode relies on (`src_port` and `port_list`) were installed under keys the kernel could never find — see the `Fixed` entry below — so neither of them granted anything, while the `ipset` mode (`FilterMode = 0`) was never affected and already behaved this way.
   The grant is scoped to the resource's protocol, as the `ipset` mode's grant is: a knock for `tcp/443` opens tcp/443 to those addresses and not udp/443, and a resource that names no protocol covers TCP and UDP — the two entries the `ipset` mode writes for the same resource.

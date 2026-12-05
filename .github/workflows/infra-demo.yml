@@ -28,6 +28,10 @@ on:
         description: 'Retain plans containing the FULL opennhp/demo secret in private, versioned, KMS-encrypted storage with automatic expiry. Secret-reader authorization required.'
         type: boolean
         default: false
+      replace_relay:
+        description: 'Plan a Relay replacement with the pinned AMI. Requires private plan retention and the current server and AC port policy.'
+        type: boolean
+        default: false
       reviewed_plan:
         description: 'Apply this reviewed private plan reference JSON (run, attempt, version, sha256), without re-planning. Use the same source ref and port inputs.'
         type: string
@@ -87,9 +91,18 @@ jobs:
         env:
           REVIEWED_PLAN: ${{ inputs.reviewed_plan }}
           SYNC_CA: ${{ inputs.sync_stealth_ca }}
+          REPLACE_RELAY: ${{ inputs.replace_relay }}
+          RETAIN_PLAN: ${{ inputs.retain_plan }}
         run: |
           if [ -n "$REVIEWED_PLAN" ] && { [ "$TF_ACTION" != apply ] || [ "$SYNC_CA" = true ]; }; then
             echo '::error::A reviewed plan requires apply and cannot change CA custody.'
+            exit 1
+          fi
+          if [ "$REPLACE_RELAY" = true ] && {
+            [ "$TF_ACTION" != plan ] || [ "$RETAIN_PLAN" != true ] || [ -n "$REVIEWED_PLAN" ] ||
+              [ "$SYNC_CA" = true ] || [ "$OPEN_ALL_PORTS" != true ] || [ "$OPEN_AC_ALL_PORTS" != true ];
+          }; then
+            echo '::error::Relay replacement requires a retained plan with both existing port policies and no CA change.'
             exit 1
           fi
 
@@ -303,6 +316,7 @@ jobs:
         run: |
           terraform plan \
             ${{ env.TF_ACTION == 'destroy' && '-destroy' || '' }} \
+            ${{ inputs.replace_relay && '-replace=aws_instance.relay' || '' }} \
             -out=tfplan
 
       # An apply that creates a DNS record and then fails before the provider

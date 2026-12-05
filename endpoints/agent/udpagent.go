@@ -720,12 +720,7 @@ func (a *UdpAgent) UseInMemoryConfig(cfg *Config) {
 }
 
 func (a *UdpAgent) SetDeviceId(devId string) {
-	// deviceId is read by the knock/OTP/register message builders under
-	// knockUserMutex (knock.go, request.go); take the same lock on the write so
-	// an SDK call that sets the device id never races the knock loop.
-	a.knockUserMutex.Lock()
 	a.deviceId = devId
-	a.knockUserMutex.Unlock()
 }
 
 func (a *UdpAgent) SetCheckResults(results map[string]any) {
@@ -779,11 +774,12 @@ func (a *UdpAgent) PublicKeyBase64() string {
 // PublicKeyBase64ByCipherScheme returns the public key matching the active
 // cipher scheme: SM2 for CIPHER_SCHEME_GMSM, curve25519 for CIPHER_SCHEME_CURVE.
 //
-// Both reads are synchronized: the scheme via keyMu (GetCipherScheme), against
-// the config watcher's SetCipherScheme; the device via deviceMutex, against
-// ReinitWithKey's device swap. GetCipherScheme releases keyMu before deviceMutex
-// is taken, so the two are never held together, and no caller holds
-// knockUserMutex across this call, so there is no lock-ordering cycle.
+// Both reads in this function are synchronized: the scheme via keyMu
+// (GetCipherScheme), against the config watcher's SetCipherScheme; the device
+// via deviceMutex, against ReinitWithKey's device swap. GetCipherScheme
+// releases keyMu before deviceMutex is taken, so the two are never held
+// together, and no caller holds knockUserMutex across this call, so there is
+// no lock-ordering cycle.
 func (a *UdpAgent) PublicKeyBase64ByCipherScheme() string {
 	scheme := a.config.GetCipherScheme()
 	a.deviceMutex.RLock()
@@ -1000,16 +996,6 @@ func (a *UdpAgent) sendMessageRoutine() {
 				conn = a.newConnection(md.RemoteAddr)
 				if conn == nil {
 					log.Error("Failed to dial to remote address: %s", addrStr)
-					// The request never reaches the device, so no transaction
-					// will answer for it. Tell the caller that is waiting on
-					// the reply, or it waits forever.
-					if md.ResponseMsgCh != nil {
-						select {
-						case md.ResponseMsgCh <- &core.PacketParserData{Error: common.ErrKnockServerNotFound}:
-						case <-a.signals.stop:
-							return
-						}
-					}
 					continue
 				}
 

@@ -508,6 +508,8 @@ func nhp_privkey_to_pubkey(cipherType C.int, privateBase64 *C.char) *C.char {
 | `nhp_agent_request_otp` | `NhpAgentRequestOtp` | 请求服务器通过邮件发送一次性密码 |
 | `nhp_agent_register` | `NhpAgentRegister` | 使用该密码注册代理的公钥 |
 
+在 Swift 和 Objective-C 中，iOS 函数带有 gomobile 的包名前缀，与本文后面的 iOS 示例一致：`IossdkNhpAgentInitWithKey`、`IossdkNhpAgentRequestOtp` 和 `IossdkNhpAgentRegister`。
+
 ```c
 bool  nhp_agent_init_with_key(char* workingDir, int logLevel, char* privateKey, int cipherType);
 char* nhp_agent_request_otp(char* email, char* deviceId, char* orgId, char* userData,
@@ -516,7 +518,7 @@ char* nhp_agent_register(char* email, char* deviceId, char* orgId, char* userDat
                          char* aspId, char* resId, char* cluster, char* otp);
 ```
 
-**使用密钥启动。** `privateKey` 是 base64 编码的私钥，`cipherType` 为 `0` 表示 Curve25519，为 `1` 表示 SM2。代理以内存配置模式启动：不读取 `workingDir/etc` 下的任何文件，也不监听配置文件，因此磁盘上的 `config.toml` 无法替换密钥、加密方案或身份信息。`workingDir` 只用于存放日志。随后在代码中通过 `nhp_agent_add_server`、`nhp_agent_add_resource` 和 `nhp_agent_set_knock_user` 添加服务器、资源和敲门身份。密钥为空、不是合法的 base64、长度不正确，或 `cipherType` 为其他值时，函数返回 `false`。
+**使用密钥启动。** `privateKey` 是 base64 编码的私钥，`cipherType` 为 `0` 表示 Curve25519，为 `1` 表示 SM2。代理以内存配置模式启动：不读取 `workingDir/etc` 下的任何文件，也不监听配置文件，因此磁盘上的 `config.toml` 无法替换密钥、加密方案或身份信息。`workingDir` 只用于存放日志。随后在代码中通过 `nhp_agent_add_server`、`nhp_agent_add_resource` 和 `nhp_agent_set_knock_user` 添加服务器、资源和敲门身份。`workingDir` 为空、密钥为空、不是合法的 base64、长度不正确，或 `cipherType` 为其他值时，函数返回 `false`。
 
 如果代理已经初始化，只有当它本身就是用同一密钥和同一加密方案以这种方式启动时，`nhp_agent_init_with_key` 才返回 `true`。其他情况一律返回 `false`，并且不改动正在运行的代理。这也包括由 `nhp_agent_init` 启动、且 `config.toml` 中恰好是同一密钥的代理，因为它仍然从磁盘读取配置。请先调用 `nhp_agent_close`。
 
@@ -525,19 +527,21 @@ char* nhp_agent_register(char* email, char* deviceId, char* orgId, char* userDat
 - `email` 是服务器发送验证码的邮箱，同时作为本次请求的用户标识，并以 `email` 字段加入用户数据。
 - `deviceId` 和 `orgId` 按原样发送。
 - `userData` 是字符串形式的 JSON 对象，也可以是空字符串。
-- `aspId` 和 `resId` 分别是认证服务提供商标识和资源标识。
+- `aspId` 和 `resId` 分别是认证服务提供商标识和资源标识。两者都必填，与 `nhp_agent_add_resource` 一致；注册报文本身只携带 `aspId`。
 - `cluster` 是集群名称，与 `nhp_agent_add_resource` 相同：对于通过 `nhp_agent_add_server` 添加的服务器，传入该服务器的 base64 公钥。
-- `otp` 是邮件中的验证码。两次调用需要传入相同的 `email`、`aspId`、`resId` 和 `cluster`。
+- `otp` 是邮件中的验证码。两次调用需要传入相同的 `email`、`deviceId`、`aspId`、`resId` 和 `cluster`：服务器是针对该用户和该设备签发验证码的。
 
-请求中携带的是这些参数给出的身份。代理自身的敲门身份（通过 `nhp_agent_set_knock_user` 设置）不会被修改，因此可以在循环敲门运行期间调用这两个函数。`nhp_agent_register` 会阻塞，直到服务器应答。没有应答时，事务在 5 秒后超时并返回 `"50003"`，任何情况下都不会晚于约 6 秒返回。服务器地址无法到达时立即返回 `"51002"`；等待期间代理被关闭时，调用也会带错误码返回。
+请求中携带的是这些参数给出的身份。代理自身的敲门身份（通过 `nhp_agent_set_knock_user` 设置）不会被修改，因此可以在循环敲门运行期间调用这两个函数。
 
-**日志。** OTP 请求和注册请求的报文体不会写入 `workingDir/logs` 下的日志，日志中只记录其长度，因此一次性密码和用户数据不会出现在日志文件中。`email` 会出现在日志中：它作为用户标识出现在代理针对这些请求输出的日志行里，与敲门请求的日志方式相同。将 `logLevel` 设为 `0` 可以完全不写日志。
+**返回结果的含义。** 服务器不会应答 OTP 请求，因此 `nhp_agent_request_otp` 返回 `"0"` 只表示请求已被接受并进入发送流程。服务器不可达、服务器公钥错误或邮件发送失败时同样返回 `"0"`；如果没有收到邮件，请检查服务器地址和公钥后重新请求。`nhp_agent_register` 会得到应答：它会阻塞，直到服务器应答，`"0"` 表示公钥注册成功。没有应答时，它在 5 到 6 秒后返回 `"50003"`。通过域名添加的服务器会先进行域名解析，解析耗时不计入该超时。等待期间代理被关闭时，调用也会带错误码返回。
+
+**日志。** `logLevel` 为 `1` 及以上时，代理会在加密前把它发送的每条消息的报文体写入 `workingDir/logs/agent-evaluate-<日期>.log`，`logLevel` 为 `4` 及以上时还会写入 `agent-<日期>.log`。对这两个调用而言，其中包含邮箱和用户数据；对 `nhp_agent_register` 还包含一次性密码。正式发布的应用请将 `logLevel` 设为 `0`，此时不写任何日志文件。
 
 两个函数都返回 JSON 字符串，调用方需要用 `nhp_free_cstring` 释放（iOS 函数直接返回字符串）：
 
 | 字段 | 含义 |
 | --- | --- |
-| `errCode` | 成功时为 `"0"`，否则为 [`nhp/common/errors.go`](https://github.com/OpenNHP/opennhp/blob/main/nhp/common/errors.go) 中的错误码（参数缺失或格式错误时为 `"51101"`） |
+| `errCode` | 成功时为 `"0"`，否则为错误码。代理自身的错误码见 [`nhp/common/errors.go`](https://github.com/OpenNHP/opennhp/blob/main/nhp/common/errors.go) 和 [`nhp/core/errors.go`](https://github.com/OpenNHP/opennhp/blob/main/nhp/core/errors.go)（代理未初始化时为 `"51100"`，参数缺失或格式错误时为 `"51101"`）。服务器或其插件返回的错误码会原样传回 |
 | `errMsg` | 错误描述；成功时省略 |
 | `publicKey` | 代理在当前加密方案下的公钥，即被注册的公钥 |
 | `aspId` | `nhp_agent_register` 时由服务器回传 |
@@ -547,14 +551,16 @@ char* nhp_agent_register(char* email, char* deviceId, char* orgId, char* userDat
 
 ```c
 // key_b64 来自平台的安全存储，不要写入日志
-if (!nhp_agent_init_with_key(working_dir, 3, key_b64, 0)) {
+// logLevel 为 0 时不写任何日志文件（见上文“日志”）；cipherType 为 0 表示 Curve25519
+if (!nhp_agent_init_with_key(working_dir, 0, key_b64, 0)) {
     return -1;
 }
-nhp_agent_add_server(server_pubkey, "192.168.1.66", NULL, 62206, 1748908471);
+// expire 为 0：服务器公钥不过期
+nhp_agent_add_server(server_pubkey, "192.168.1.66", NULL, 62206, 0);
 
 char* otp_result = nhp_agent_request_otp("user@example.com", device_id, "org-1", "",
                                          "example", "demo", server_pubkey);
-// 解析 otp_result：errCode 为 "0" 表示已请求发送邮件
+// 解析 otp_result：errCode 为 "0" 表示请求已被接受并进入发送流程
 nhp_free_cstring(otp_result);
 
 // 用户输入邮件中的验证码

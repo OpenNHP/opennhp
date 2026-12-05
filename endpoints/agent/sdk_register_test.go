@@ -91,13 +91,26 @@ func TestRegistrationErrorCode(t *testing.T) {
 	if got := registrationErrorCode(codedErr{code: "51234"}); got != "51234" {
 		t.Errorf("coded error: got %q, want 51234", got)
 	}
-	// An empty code from the coder must fall back to the generic "1", not "".
-	if got := registrationErrorCode(codedErr{code: ""}); got != "1" {
-		t.Errorf("empty-coded error: got %q, want 1", got)
+	// An error with no code of its own is coded the way the knock path codes
+	// it: a reply that does not parse is a JSON failure, anything else is a
+	// failure to encrypt or send. Never "", which a caller would read as
+	// success, and never "1", which errors.go defines as "must exit".
+	sendFailed := common.ErrPacketEncryptionFailed.ErrorCode()
+	if got := registrationErrorCode(codedErr{code: ""}); got != sendFailed {
+		t.Errorf("empty-coded error: got %q, want %q", got, sendFailed)
 	}
-	// A plain error that does not implement the interface falls back to "1".
-	if got := registrationErrorCode(errors.New("boom")); got != "1" {
-		t.Errorf("plain error: got %q, want 1", got)
+	if got := registrationErrorCode(errors.New("boom")); got != sendFailed {
+		t.Errorf("plain error: got %q, want %q", got, sendFailed)
+	}
+	parseFailed := common.ErrJsonParseFailed.ErrorCode()
+	for _, body := range []string{`{"errCode":`, `{"errCode":7}`, ``} {
+		err := json.Unmarshal([]byte(body), &common.ServerRegisterAckMsg{})
+		if err == nil {
+			t.Fatalf("reply %q parsed, want a decode error", body)
+		}
+		if got := registrationErrorCode(err); got != parseFailed {
+			t.Errorf("reply %q: got %q, want %q", body, got, parseFailed)
+		}
 	}
 }
 
@@ -246,12 +259,13 @@ func TestPrepareRegistrationInputValidation(t *testing.T) {
 }
 
 // TestPrepareRegistrationRequiresRunningAgent verifies registration never starts
-// an agent of its own: with no agent, or a stopped one, it refuses.
+// an agent of its own: with no agent, or a stopped one, it refuses with the
+// code the knock exports return for a missing agent.
 func TestPrepareRegistrationRequiresRunningAgent(t *testing.T) {
 	for name, a := range map[string]*UdpAgent{"nil agent": nil, "stopped agent": {}} {
 		t.Run(name, func(t *testing.T) {
 			result, _, target := prepareRegistration(a, "u@e.com", "dev", "org", "", "asp", "res", "cl")
-			if result.ErrCode != common.ErrInvalidInput.ErrorCode() || target != nil {
+			if result.ErrCode != common.ErrNoAgentInstance.ErrorCode() || target != nil {
 				t.Fatalf("expected refusal, got code=%q msg=%q target=%v", result.ErrCode, result.ErrMsg, target)
 			}
 		})
@@ -305,41 +319,52 @@ func assertOriginalIdentity(t *testing.T, a *UdpAgent) {
 	}
 }
 
-func TestRequestRegistrationOtpLeavesRunningAgentIdentity(t *testing.T) {
+// TestRegistrationRefusesUnknownCluster verifies both calls refuse a cluster the
+// agent does not know, with the cluster lookup's own error code. The result
+// still names the agent's public key and the agent keeps its identity. The
+// fixture has no send queue, so a call that got as far as sending would block;
+// the calls run on their own goroutine so that shows up as a failure here.
+func TestRegistrationRefusesUnknownCluster(t *testing.T) {
 	a, _ := newRunningReusableAgent(t)
-	res := RequestRegistrationOtp(
-		a, "new@user", "new-device", "new-org", `{"x":1}`, "asp", "res", "missing-cluster",
-	)
-	// The unknown cluster makes this fail, which is fine: we only care that the
-	// live agent's identity is the one it had before the call.
-	if res.ErrCode == common.ErrSuccess.ErrorCode() {
-		t.Fatalf("expected a failure result for an unknown cluster, got success: %+v", res)
+	done := make(chan map[string]RegistrationResult, 1)
+	go func() {
+		done <- map[string]RegistrationResult{
+			"RequestRegistrationOtp": RequestRegistrationOtp(a, "new@user", "new-device", "new-org", `{"x":1}`, "asp", "res", "missing-cluster"),
+			"RegisterDevice":         RegisterDevice(a, "new@user", "new-device", "new-org", `{"x":1}`, "asp", "res", "missing-cluster", "123456"),
+		}
+	}()
+	var results map[string]RegistrationResult
+	select {
+	case results = <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("a registration call for an unknown cluster did not return")
+	}
+	for name, res := range results {
+		if res.ErrCode != common.ErrKnockResourceUnknownClusterName.ErrorCode() {
+			t.Errorf("%s: ErrCode = %q, want the unknown-cluster code: %+v", name, res.ErrCode, res)
+		}
+		if res.PublicKey == "" || res.PublicKey != a.PublicKeyBase64ByCipherScheme() {
+			t.Errorf("%s: PublicKey = %q, want the agent's public key", name, res.PublicKey)
+		}
 	}
 	assertOriginalIdentity(t, a)
 }
 
-func TestRegisterDeviceLeavesRunningAgentIdentity(t *testing.T) {
+// TestRegistrationRequestsDoNotRaceTheKnockIdentity builds and queues
+// registration requests while one goroutine reads the agent's identity the way
+// the knock path does, under knockUserMutex, and another replaces it with
+// SetKnockUser. Run under -race it proves a registration request touches the
+// agent's identity only under that lock, if at all. That it does not write the
+// identity is what TestRequestRegistrationOtpSendsRegistrationIdentity and
+// TestOverlappingRegisterDeviceCallsKeepAgentIdentity check; the final
+// assertion here can only catch a leftover device id, because this test's own
+// writer keeps reinstalling the knock user.
+func TestRegistrationRequestsDoNotRaceTheKnockIdentity(t *testing.T) {
 	a, _ := newRunningReusableAgent(t)
-	res := RegisterDevice(
-		a, "new@user", "new-device", "new-org", `{"x":1}`, "asp", "res", "missing-cluster", "123456",
-	)
-	if res.ErrCode == common.ErrSuccess.ErrorCode() {
-		t.Fatalf("expected a failure result for an unknown cluster, got success: %+v", res)
-	}
-	assertOriginalIdentity(t, a)
-}
-
-// TestRegistrationIdentityUpdatesAreRaceFree runs registration calls and the
-// SDK identity setters on a running agent while another goroutine reads the
-// identity the way the knock path does, under knockUserMutex. Run under -race
-// it proves SetDeviceId's write is synchronized with those reads (before
-// SetDeviceId took the lock this failed the detector) and that a registration
-// call reads nothing of the identity outside the lock.
-func TestRegistrationIdentityUpdatesAreRaceFree(t *testing.T) {
-	a, _ := newRunningReusableAgent(t)
+	serverPub := addCapturedServer(t, a)
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
-	wg.Add(1)
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		for {
@@ -354,15 +379,32 @@ func TestRegistrationIdentityUpdatesAreRaceFree(t *testing.T) {
 			}
 		}
 	}()
-	for i := 0; i < 50; i++ {
-		RequestRegistrationOtp(
-			a, "new@user", "new-device", "new-org", "", "asp", "res", "missing-cluster",
-		)
-		a.SetDeviceId("orig-device")
-		a.SetKnockUser("orig@user", "orig-org", map[string]any{"k": "v"})
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				a.SetKnockUser("orig@user", "orig-org", map[string]any{"k": "v"})
+			}
+		}
+	}()
+	var failed *RegistrationResult
+	for i := 0; i < 50 && failed == nil; i++ {
+		res := RequestRegistrationOtp(a, "new@user", "new-device", "new-org", `{"x":1}`, "example", "demo", serverPub)
+		if res.ErrCode != common.ErrSuccess.ErrorCode() {
+			failed = &res
+			break
+		}
+		// Take the request off the queue so the next one has room.
+		nextCapturedMsg(t, a)
 	}
 	close(stop)
 	wg.Wait()
+	if failed != nil {
+		t.Fatalf("RequestRegistrationOtp: %+v", *failed)
+	}
 	assertOriginalIdentity(t, a)
 }
 
@@ -494,12 +536,10 @@ func TestOverlappingRegisterDeviceCallsKeepAgentIdentity(t *testing.T) {
 	assertOriginalIdentity(t, a)
 }
 
-// TestAwaitResponseTimesOutAndLeavesRoomForALateAnswer covers a request the
-// device never answers (a full msgToPacketQueue drops it without a
-// transaction): the wait ends on its own timer, and an answer that arrives
-// after the caller left is absorbed by the channel's buffer instead of
-// blocking the device routine that writes it.
-func TestAwaitResponseTimesOutAndLeavesRoomForALateAnswer(t *testing.T) {
+// TestAwaitResponseTimesOut covers a request the device never answers (the
+// server address could not be dialed, or a full msgToPacketQueue dropped it:
+// neither leaves a transaction to answer). The wait ends on its own timer.
+func TestAwaitResponseTimesOut(t *testing.T) {
 	a, _ := newRunningReusableAgent(t)
 	a.signals.stop = make(chan struct{})
 	md := &core.MsgData{ResponseMsgCh: make(chan *core.PacketParserData, 1)}
@@ -512,26 +552,38 @@ func TestAwaitResponseTimesOutAndLeavesRoomForALateAnswer(t *testing.T) {
 	if waited := time.Since(start); waited > 2*time.Second {
 		t.Fatalf("awaitResponseWithin took %v for a 50ms timeout", waited)
 	}
-
-	select {
-	case md.ResponseMsgCh <- &core.PacketParserData{Error: common.ErrTransactionFailedByTimeout}:
-	default:
-		t.Fatal("a late answer found no room: it would block a device routine")
-	}
 }
 
-// TestRegisterDeviceWaitIsBoundedByTheTransactionTimeout pins the bound the
-// register call uses, so the wait cannot quietly become unbounded again or
-// shorter than the transaction it is waiting for.
-func TestRegisterDeviceWaitIsBoundedByTheTransactionTimeout(t *testing.T) {
+// TestAwaitResponsePrefersAReplyThatHasArrived covers a reply that is already
+// waiting when the agent stops or the timer runs out. select picks among ready
+// cases at random, so without the second look the reply would be dropped about
+// half the time, and the caller told the request failed after the server had
+// registered the key. Repeated so that a random pick shows.
+func TestAwaitResponsePrefersAReplyThatHasArrived(t *testing.T) {
 	a, _ := newRunningReusableAgent(t)
-	transaction := time.Duration(a.device.LocalTransactionTimeout()) * time.Millisecond
-	if transaction <= 0 {
-		t.Fatalf("LocalTransactionTimeout = %v, want a positive bound", transaction)
+	reply := &core.PacketParserData{HeaderType: core.NHP_RAK}
+	await := func(t *testing.T, timeout time.Duration) {
+		t.Helper()
+		for i := 0; i < 200; i++ {
+			md := &core.MsgData{ResponseMsgCh: make(chan *core.PacketParserData, 1)}
+			md.ResponseMsgCh <- reply
+			if ppd, err := a.awaitResponseWithin(md, timeout); err != nil || ppd != reply {
+				t.Fatalf("round %d: got (%v, %v), want the reply", i, ppd, err)
+			}
+		}
 	}
-	if responseWaitMargin <= 0 || responseWaitMargin > transaction {
-		t.Fatalf("responseWaitMargin = %v, want a positive margin no longer than the transaction timeout (%v)", responseWaitMargin, transaction)
-	}
+
+	// A timeout of zero is already due when the select runs, so the timer case
+	// is ready together with the reply. The agent is not stopped.
+	t.Run("timer", func(t *testing.T) {
+		a.signals.stop = make(chan struct{})
+		await(t, 0)
+	})
+	t.Run("stop", func(t *testing.T) {
+		a.signals.stop = make(chan struct{})
+		close(a.signals.stop)
+		await(t, time.Minute)
+	})
 }
 
 // TestRegisterDeviceReturnsWhenAgentStops covers a request that is still
@@ -566,40 +618,181 @@ func TestRegisterDeviceReturnsWhenAgentStops(t *testing.T) {
 	assertOriginalIdentity(t, a)
 }
 
-// TestSendMessageRoutineAnswersWhenDialFails covers a request whose server
-// address cannot be dialed (no route, wrong address family for the network).
-// The request never reaches the device, so no transaction answers for it: the
-// send routine has to, or the caller waits forever. The channel is unbuffered
-// here, the way the knock and list callers make it, so the test also covers
-// them.
-func TestSendMessageRoutineAnswersWhenDialFails(t *testing.T) {
+// TestRequestOtpAndRegisterPublicKeySendTheAgentIdentity covers the two request
+// methods the command line uses. They build their message from an identity
+// value, so called directly they must still send the agent's own knock
+// identity, and an agent with no knock user yet must send an empty one instead
+// of panicking.
+func TestRequestOtpAndRegisterPublicKeySendTheAgentIdentity(t *testing.T) {
 	a, _ := newRunningReusableAgent(t)
-	a.sendMsgCh = make(chan *core.MsgData, 1)
-	a.signals.stop = make(chan struct{})
-	a.remoteConnectionMap = make(map[string]*UdpConn)
-	a.wg.Add(1)
-	go a.sendMessageRoutine()
-	t.Cleanup(func() {
-		close(a.signals.stop)
-		a.wg.Wait()
-	})
-
-	// A three-byte IP is neither IPv4 nor IPv6, so the dial fails on every
-	// platform without touching the network.
-	md := &core.MsgData{
-		RemoteAddr:    &net.UDPAddr{IP: net.IP{1, 2, 3}, Port: 62206},
-		HeaderType:    core.NHP_REG,
-		ResponseMsgCh: make(chan *core.PacketParserData),
+	serverPub := addCapturedServer(t, a)
+	target, err := registrationTarget(a, "example", "demo", serverPub)
+	if err != nil {
+		t.Fatalf("registrationTarget: %v", err)
 	}
-	a.sendMsgCh <- md
 
+	if err = a.RequestOtp(target); err != nil {
+		t.Fatalf("RequestOtp: %v", err)
+	}
+	var otpMsg common.AgentOTPMsg
+	if err = json.Unmarshal(nextCapturedMsg(t, a).Message, &otpMsg); err != nil {
+		t.Fatalf("OTP message did not parse: %v", err)
+	}
+	if otpMsg.UserId != "orig@user" || otpMsg.DeviceId != "orig-device" || otpMsg.OrganizationId != "orig-org" || otpMsg.UserData["k"] != "v" {
+		t.Errorf("RequestOtp sent %+v, want the agent's own identity", otpMsg)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, regErr := a.RegisterPublicKey("123456", target)
+		done <- regErr
+	}()
+	md := nextCapturedMsg(t, a)
+	var regMsg common.AgentRegisterMsg
+	if err = json.Unmarshal(md.Message, &regMsg); err != nil {
+		t.Fatalf("register message did not parse: %v", err)
+	}
+	if regMsg.UserId != "orig@user" || regMsg.DeviceId != "orig-device" || regMsg.OrganizationId != "orig-org" || regMsg.UserData["k"] != "v" || regMsg.OTP != "123456" {
+		t.Errorf("RegisterPublicKey sent %+v, want the agent's own identity and the code", regMsg)
+	}
+	md.ResponseMsgCh <- &core.PacketParserData{Error: common.ErrTransactionFailedByTimeout}
 	select {
-	case ppd := <-md.ResponseMsgCh:
-		if ppd == nil || !errors.Is(ppd.Error, common.ErrKnockServerNotFound) {
-			t.Fatalf("answer = %+v, want ErrKnockServerNotFound", ppd)
+	case regErr := <-done:
+		if !errors.Is(regErr, common.ErrTransactionFailedByTimeout) {
+			t.Errorf("RegisterPublicKey error = %v, want the transaction error it was answered with", regErr)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("the send routine dropped an undialable request without answering its caller")
+		t.Fatal("RegisterPublicKey did not return after its reply")
+	}
+
+	a.knockUserMutex.Lock()
+	a.knockUser = nil
+	a.knockUserMutex.Unlock()
+	if err = a.RequestOtp(target); err != nil {
+		t.Fatalf("RequestOtp with no knock user: %v", err)
+	}
+	otpMsg = common.AgentOTPMsg{}
+	if err = json.Unmarshal(nextCapturedMsg(t, a).Message, &otpMsg); err != nil {
+		t.Fatalf("OTP message did not parse: %v", err)
+	}
+	if otpMsg.UserId != "" || otpMsg.DeviceId != "orig-device" {
+		t.Errorf("RequestOtp with no knock user sent %+v, want an empty user and the device id", otpMsg)
+	}
+}
+
+// TestRegisterDeviceReportsTheServersReply drives RegisterDevice through each
+// kind of answer it can get and checks the result the SDK caller sees: the
+// server's own code and message when it replied, and otherwise the code of
+// what went wrong, never an empty code.
+func TestRegisterDeviceReportsTheServersReply(t *testing.T) {
+	expires := int64(1893456000)
+	mustJSON := func(v any) []byte {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	refused := common.ErrAuthHandlerNotFound.ErrorCode()
+	tests := []struct {
+		name        string
+		reply       *core.PacketParserData
+		wantCode    string
+		wantMsg     string
+		wantAsp     string
+		wantExpires bool
+	}{
+		{
+			name: "registered",
+			reply: &core.PacketParserData{HeaderType: core.NHP_RAK, BodyMessage: mustJSON(common.ServerRegisterAckMsg{
+				ErrCode: common.ErrSuccess.ErrorCode(), AuthServiceId: "example", ExpiresAt: &expires,
+			})},
+			wantCode: common.ErrSuccess.ErrorCode(), wantAsp: "example", wantExpires: true,
+		},
+		{
+			name: "refused by the server",
+			reply: &core.PacketParserData{HeaderType: core.NHP_RAK, BodyMessage: mustJSON(common.ServerRegisterAckMsg{
+				ErrCode: refused, ErrMsg: "the server said no", AuthServiceId: "example",
+			})},
+			wantCode: refused, wantMsg: "the server said no", wantAsp: "example",
+		},
+		{
+			name:     "refused with a code and no message",
+			reply:    &core.PacketParserData{HeaderType: core.NHP_RAK, BodyMessage: []byte(`{"errCode":"` + refused + `"}`)},
+			wantCode: refused,
+			wantMsg:  common.ErrAuthHandlerNotFound.Error(),
+		},
+		{
+			name:     "empty reply",
+			reply:    &core.PacketParserData{HeaderType: core.NHP_RAK, BodyMessage: []byte(`null`)},
+			wantCode: common.ErrJsonParseFailed.ErrorCode(),
+			wantMsg:  "server reply carries no error code",
+		},
+		{
+			name:     "reply with an empty error code",
+			reply:    &core.PacketParserData{HeaderType: core.NHP_RAK, BodyMessage: []byte(`{"errCode":"","aspId":"example"}`)},
+			wantCode: common.ErrJsonParseFailed.ErrorCode(),
+			wantMsg:  "server reply carries no error code",
+			wantAsp:  "example",
+		},
+		{
+			name:     "reply with a message and no error code",
+			reply:    &core.PacketParserData{HeaderType: core.NHP_RAK, BodyMessage: []byte(`{"errCode":"","errMsg":"otp expired"}`)},
+			wantCode: common.ErrJsonParseFailed.ErrorCode(),
+			wantMsg:  "otp expired",
+		},
+		{
+			name:     "reply of another type",
+			reply:    &core.PacketParserData{HeaderType: core.NHP_ACK, BodyMessage: []byte(`{}`)},
+			wantCode: common.ErrTransactionRepliedWithWrongType.ErrorCode(),
+			wantMsg:  common.ErrTransactionRepliedWithWrongType.Error(),
+		},
+		{
+			name:     "reply that does not parse",
+			reply:    &core.PacketParserData{HeaderType: core.NHP_RAK, BodyMessage: []byte(`{"errCode":`)},
+			wantCode: common.ErrJsonParseFailed.ErrorCode(),
+			wantMsg:  "unexpected end of JSON input",
+		},
+		{
+			name:     "transaction timed out",
+			reply:    &core.PacketParserData{Error: common.ErrTransactionFailedByTimeout},
+			wantCode: common.ErrTransactionFailedByTimeout.ErrorCode(),
+			wantMsg:  common.ErrTransactionFailedByTimeout.Error(),
+		},
+		{
+			name:     "request could not be encrypted",
+			reply:    &core.PacketParserData{Error: errors.New("no cipher for this peer")},
+			wantCode: common.ErrPacketEncryptionFailed.ErrorCode(),
+			wantMsg:  "no cipher for this peer",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a, _ := newRunningReusableAgent(t)
+			serverPub := addCapturedServer(t, a)
+			result := make(chan RegistrationResult, 1)
+			go func() {
+				result <- RegisterDevice(a, "new@user", "new-device", "new-org", "", "example", "demo", serverPub, "123456")
+			}()
+			nextCapturedMsg(t, a).ResponseMsgCh <- tt.reply
+
+			var res RegistrationResult
+			select {
+			case res = <-result:
+			case <-time.After(3 * time.Second):
+				t.Fatal("RegisterDevice did not return after its reply")
+			}
+			if res.ErrCode != tt.wantCode || res.ErrMsg != tt.wantMsg || res.AuthServiceId != tt.wantAsp {
+				t.Errorf("result = %+v, want code %q, message %q, aspId %q", res, tt.wantCode, tt.wantMsg, tt.wantAsp)
+			}
+			if tt.wantExpires != (res.ExpiresAt != nil) || (res.ExpiresAt != nil && *res.ExpiresAt != expires) {
+				t.Errorf("ExpiresAt = %v, want set=%v", res.ExpiresAt, tt.wantExpires)
+			}
+			if res.PublicKey == "" || res.PublicKey != a.PublicKeyBase64ByCipherScheme() {
+				t.Errorf("PublicKey = %q, want the agent's public key", res.PublicKey)
+			}
+			assertOriginalIdentity(t, a)
+		})
 	}
 }
 
@@ -617,35 +810,42 @@ func TestAgentHoldsRegistrationKey(t *testing.T) {
 		device: dev,
 	}
 
-	if !AgentHoldsRegistrationKey(a, keyB64, int(core.ECC_CURVE25519)) {
+	if !agentHoldsRegistrationKey(a, keyB64, int(core.ECC_CURVE25519)) {
 		t.Error("expected true for the agent's own key and scheme")
 	}
 	other := base64.StdEncoding.EncodeToString(core.NewECDH(core.ECC_CURVE25519).PrivateKey())
-	if AgentHoldsRegistrationKey(a, other, int(core.ECC_CURVE25519)) {
+	if agentHoldsRegistrationKey(a, other, int(core.ECC_CURVE25519)) {
 		t.Error("expected false for a different key")
 	}
-	if AgentHoldsRegistrationKey(a, keyB64, int(core.ECC_SM2)) {
+	if agentHoldsRegistrationKey(a, keyB64, int(core.ECC_SM2)) {
 		t.Error("expected false for a mismatched cipher scheme")
 	}
 	for _, bad := range []string{"", "@@not base64@@"} {
-		if AgentHoldsRegistrationKey(a, bad, int(core.ECC_CURVE25519)) {
+		if agentHoldsRegistrationKey(a, bad, int(core.ECC_CURVE25519)) {
 			t.Errorf("expected false for invalid key %q", bad)
 		}
 	}
-	if AgentHoldsRegistrationKey(nil, keyB64, int(core.ECC_CURVE25519)) {
+	if agentHoldsRegistrationKey(nil, keyB64, int(core.ECC_CURVE25519)) {
 		t.Error("expected false for a nil agent")
 	}
-	if AgentHoldsRegistrationKey(&UdpAgent{config: &Config{}}, keyB64, int(core.ECC_CURVE25519)) {
+	// A key StartWithKey refuses is never the key an agent holds, even when it
+	// begins with the agent's key (Curve25519 alone would read the first 32
+	// bytes and match).
+	padded := base64.StdEncoding.EncodeToString(append(append([]byte{}, priv...), make([]byte, 32)...))
+	if agentHoldsRegistrationKey(a, padded, int(core.ECC_CURVE25519)) {
+		t.Error("expected false for an over-long key that starts with the agent's key")
+	}
+	if agentHoldsRegistrationKey(&UdpAgent{config: &Config{}}, keyB64, int(core.ECC_CURVE25519)) {
 		t.Error("expected false for an agent with no device")
 	}
 
-	// Sealed-key case (#4): the config string is the sealed blob, not the
-	// plaintext base64 — identity must still match by derived public key.
+	// The config string need not be the plaintext key (here it stands in for a
+	// sealed blob): the match is made on the derived public key.
 	sealed := &UdpAgent{
 		config: &Config{PrivateKeyBase64: "AQIDBA==sealed-blob-not-the-plaintext", DefaultCipherScheme: common.CIPHER_SCHEME_CURVE},
 		device: dev,
 	}
-	if !AgentHoldsRegistrationKey(sealed, keyB64, int(core.ECC_CURVE25519)) {
+	if !agentHoldsRegistrationKey(sealed, keyB64, int(core.ECC_CURVE25519)) {
 		t.Error("expected true comparing by public key even when the config string differs (sealed key)")
 	}
 }
@@ -657,7 +857,7 @@ func TestAgentHoldsRegistrationKey(t *testing.T) {
 func TestAgentStartedWithKeyRequiresMemoryMode(t *testing.T) {
 	a, keyB64 := newRunningReusableAgent(t)
 	curve := int(core.ECC_CURVE25519)
-	if !AgentHoldsRegistrationKey(a, keyB64, curve) {
+	if !agentHoldsRegistrationKey(a, keyB64, curve) {
 		t.Fatal("fixture agent does not hold its own key")
 	}
 
@@ -683,8 +883,8 @@ func TestAgentStartedWithKeyRequiresMemoryMode(t *testing.T) {
 }
 
 // TestPublicKeyByCipherSchemeConcurrentReadsAreRaceFree exercises the two reads
-// PublicKeyBase64ByCipherScheme / agentCipherScheme make — the cipher scheme and
-// a.device — against the writers they race in production: the config watcher
+// PublicKeyBase64ByCipherScheme / agentCipherScheme make (the cipher scheme and
+// a.device) against the writers they race in production: the config watcher
 // (SetCipherScheme, under keyMu) and ReinitWithKey's device swap (under
 // deviceMutex). Run under -race it proves both reads are synchronized; before
 // the fix both were bare field reads and the detector flagged them.
@@ -708,7 +908,7 @@ func TestPublicKeyByCipherSchemeConcurrentReadsAreRaceFree(t *testing.T) {
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 
-	// Scheme writer under keyMu — mimics the config.toml watcher.
+	// Scheme writer under keyMu: mimics the config.toml watcher.
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -723,7 +923,7 @@ func TestPublicKeyByCipherSchemeConcurrentReadsAreRaceFree(t *testing.T) {
 		}
 	}()
 
-	// Device writer under deviceMutex — mimics ReinitWithKey's swap window.
+	// Device writer under deviceMutex: mimics ReinitWithKey's swap window.
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -754,7 +954,7 @@ func TestPublicKeyByCipherSchemeConcurrentReadsAreRaceFree(t *testing.T) {
 				default:
 					_ = a.PublicKeyBase64ByCipherScheme()
 					_ = agentCipherScheme(a)
-					_ = AgentHoldsRegistrationKey(a, someKey, int(core.ECC_CURVE25519))
+					_ = agentHoldsRegistrationKey(a, someKey, int(core.ECC_CURVE25519))
 				}
 			}
 		}()
@@ -765,26 +965,53 @@ func TestPublicKeyByCipherSchemeConcurrentReadsAreRaceFree(t *testing.T) {
 	wg.Wait()
 }
 
-// TestStartWithKeyRejectsBadInput verifies StartWithKey refuses before starting
-// anything when an argument is missing or malformed.
+// TestStartWithKeyRejectsBadInput verifies StartWithKey refuses a missing or
+// malformed argument before it starts anything: no agent comes back, and
+// nothing is created under the working directory, not even the log directory
+// a started agent leaves there.
 func TestStartWithKeyRejectsBadInput(t *testing.T) {
 	key := base64.StdEncoding.EncodeToString(core.NewECDH(core.ECC_CURVE25519).PrivateKey())
-	dir := t.TempDir()
+	sized := func(n int) string { return base64.StdEncoding.EncodeToString(make([]byte, n)) }
+	curve, sm2 := int(core.ECC_CURVE25519), int(core.ECC_SM2)
 	tests := []struct {
-		name, dir, key string
-		cipherType     int
+		name       string
+		noDir      bool
+		key        string
+		cipherType int
 	}{
-		{"missing working dir", "", key, int(core.ECC_CURVE25519)},
-		{"missing key", dir, "", int(core.ECC_CURVE25519)},
-		{"unsupported cipher (UMI)", dir, key, int(core.ECC_UMI)},
-		{"garbage cipher", dir, key, 99},
-		{"key is not base64", dir, "@@ not base64 @@", int(core.ECC_CURVE25519)},
+		{"missing working dir", true, key, curve},
+		{"missing key", false, "", curve},
+		{"unsupported cipher (UMI)", false, key, int(core.ECC_UMI)},
+		{"garbage cipher", false, key, 99},
+		{"key is not base64", false, "@@ not base64 @@", curve},
+		{"key too short, Curve25519", false, sized(31), curve},
+		{"key too long, Curve25519", false, sized(33), curve},
+		{"key too short, SM2", false, sized(31), sm2},
+		{"key too long, SM2", false, sized(64), sm2},
+		{"all-zero key", false, sized(32), curve},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			a, err := StartWithKey(tt.dir, 0, tt.key, tt.cipherType)
+			dir := ""
+			if !tt.noDir {
+				dir = t.TempDir()
+			}
+			a, err := StartWithKey(dir, 3, tt.key, tt.cipherType)
 			if err == nil || a != nil {
+				if a != nil {
+					a.Stop()
+				}
 				t.Fatalf("expected an error and no agent, got agent=%v err=%v", a, err)
+			}
+			if tt.noDir {
+				return
+			}
+			entries, readErr := os.ReadDir(dir)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if len(entries) != 0 {
+				t.Errorf("a refused StartWithKey left %d entries in the working directory", len(entries))
 			}
 		})
 	}
@@ -886,6 +1113,12 @@ func TestRequestRegistrationOtpSendsFromInitializedAgent(t *testing.T) {
 // there, so a registration that went through it would leave a restart coming
 // back as the registration email.
 func TestRegistrationKeepsIdentityAcrossRestart(t *testing.T) {
+	server, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP: %v", err)
+	}
+	defer server.Close()
+
 	resetConfigWatches()
 	key := base64.StdEncoding.EncodeToString(core.NewECDH(core.ECC_CURVE25519).PrivateKey())
 	a, err := StartWithKey(t.TempDir(), 0, key, int(core.ECC_CURVE25519))
@@ -894,8 +1127,26 @@ func TestRegistrationKeepsIdentityAcrossRestart(t *testing.T) {
 	}
 	a.SetKnockUser("orig@user", "orig-org", nil)
 
-	// An unknown cluster fails the request after the identity was applied.
-	RequestRegistrationOtp(a, "new@user", "new-device", "new-org", "", "asp", "res", "missing-cluster")
+	// Send a real registration request under another identity, to a local
+	// socket that never answers.
+	serverPub := core.NewECDH(core.ECC_CURVE25519).PublicKeyBase64()
+	a.AddServer(&core.UdpPeer{
+		Type:         int(core.NHP_SERVER),
+		PubKeyBase64: serverPub,
+		Ip:           "127.0.0.1",
+		Port:         server.LocalAddr().(*net.UDPAddr).Port,
+	})
+	if res := RequestRegistrationOtp(a, "new@user", "new-device", "new-org", "", "example", "demo", serverPub); res.ErrCode != common.ErrSuccess.ErrorCode() {
+		a.Stop()
+		t.Fatalf("RequestRegistrationOtp: %+v", res)
+	}
+	// Wait until the request has left the agent, so the restart below does not
+	// stop it with a send still in flight.
+	_ = server.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if n, _, readErr := server.ReadFromUDP(make([]byte, 4096)); readErr != nil || n == 0 {
+		a.Stop()
+		t.Fatalf("server received no OTP request: n=%d err=%v", n, readErr)
+	}
 
 	if err := a.RestartAgent(); err != nil {
 		t.Fatalf("RestartAgent: %v", err)

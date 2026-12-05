@@ -430,6 +430,8 @@ func NhpPrivkeyToPubkey(cipherType int, privateBase64 string) string {
 // NhpAgentAddResource): for a server added with NhpAgentAddServer that is the
 // server's public key. The request carries the identity passed here; the
 // agent's own knock identity is not changed.
+// The server does not answer this request, so errCode "0" means it was accepted
+// for sending, not that it arrived or that the email went out.
 func NhpAgentRequestOtp(email string, deviceId string, orgId string, userData string, aspId string, resId string, cluster string) string {
 	return agent.RequestRegistrationOtp(
 		gAgentInstance, email, deviceId, orgId, userData, aspId, resId, cluster,
@@ -437,8 +439,11 @@ func NhpAgentRequestOtp(email string, deviceId string, orgId string, userData st
 }
 
 // Register the initialized agent's public key with the one-time password from
-// NhpAgentRequestOtp. Pass the same email, aspId, resId and cluster.
-// Blocks until the server replies, for at most about 6 seconds.
+// NhpAgentRequestOtp. Pass the same email, deviceId, aspId, resId and cluster: the
+// server issues the code for that user and device.
+// Blocks until the server replies. Without a reply it returns after 5 to 6
+// seconds, counted from when the server address is known (a host name is
+// resolved first), and it returns early if the agent is closed.
 func NhpAgentRegister(email string, deviceId string, orgId string, userData string, aspId string, resId string, cluster string, otp string) string {
 	return agent.RegisterDevice(
 		gAgentInstance, email, deviceId, orgId, userData, aspId, resId, cluster, otp,

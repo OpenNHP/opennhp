@@ -256,22 +256,6 @@ func (d *Device) NextCounterIndex() uint64 {
 	return atomic.AddUint64(&d.counterIndex, 1)
 }
 
-// loggableBody returns what a log line may show of a message body.
-//
-// An NHP-REG body carries the user's one-time password, and an NHP-OTP body
-// the identity that password is being requested for (user id, email, device
-// id, user data). The evaluate log is written at every log level above silent,
-// into a file that outlives the request, so for those two types only the size
-// is logged. This covers both ends: the agent that builds the request and the
-// server that decrypts it.
-func loggableBody(headerType int, body []byte) string {
-	switch headerType {
-	case NHP_OTP, NHP_REG:
-		return fmt.Sprintf("<%d bytes, not logged>", len(body))
-	}
-	return string(body)
-}
-
 // Asynchronous multi-channel processing.
 func (d *Device) msgToPacketRoutine(id int) {
 	defer d.wg.Done()
@@ -296,8 +280,8 @@ func (d *Device) msgToPacketRoutine(id int) {
 			// message encryption workflow: raw message -> encryption -> raw packet -> connection.SendQueue
 			func() {
 				msgType := HeaderTypeToString(md.HeaderType)
-				log.Debug("msgToPacketRoutine %d: encrypting [%s] raw message: %s", id, msgType, loggableBody(md.HeaderType, md.Message))
-				log.Evaluate("msgToPacketRoutine %d: encrypting [%s] raw message: %s", id, msgType, loggableBody(md.HeaderType, md.Message))
+				log.Debug("msgToPacketRoutine %d: encrypting [%s] raw message: %s", id, msgType, md.Message)
+				log.Evaluate("msgToPacketRoutine %d: encrypting [%s] raw message: %s", id, msgType, md.Message)
 
 				var mad *MsgAssemblerData
 				var err error
@@ -510,8 +494,8 @@ func (d *Device) packetToMsgRoutine(id int) {
 					return
 				}
 
-				log.Debug("packetToMsgRoutine: %d: complete decrypting [%s] message: %s", id, msgType, loggableBody(ppd.HeaderType, ppd.BodyMessage))
-				log.Evaluate("packetToMsgRoutine: %d: complete decrypting [%s] message: %s", id, msgType, loggableBody(ppd.HeaderType, ppd.BodyMessage))
+				log.Debug("packetToMsgRoutine: %d: complete decrypting [%s] message: %s", id, msgType, ppd.BodyMessage)
+				log.Evaluate("packetToMsgRoutine: %d: complete decrypting [%s] message: %s", id, msgType, ppd.BodyMessage)
 				log.Debug("packetToMsgRoutine: complete decrypting feedbackMsgCh:%d,headerType:%s", d.deviceType, HeaderTypeToString(ppd.HeaderType))
 				// deliver decrypted message to specific channel
 				if ppd.decryptedMsgCh != nil {

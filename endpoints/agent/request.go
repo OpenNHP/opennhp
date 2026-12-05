@@ -54,7 +54,8 @@ func (a *UdpAgent) awaitResponse(md *core.MsgData) (*core.PacketParserData, erro
 // timeout and no longer than the agent runs.
 //
 // The device answers that channel when its transaction completes, fails or
-// times out, but a request can be lost before it has a transaction: a full
+// times out, but a request can be lost before it has a transaction: the send
+// routine drops it when the server address cannot be dialed, a full
 // msgToPacketQueue drops it, and so does a Stop that wins the race with the
 // enqueue. A caller that only receives then waits forever, and for the SDK
 // exports that is an app thread that never comes back. The timer and the stop
@@ -71,9 +72,22 @@ func (a *UdpAgent) awaitResponseWithin(md *core.MsgData, timeout time.Duration) 
 	case ppd := <-md.ResponseMsgCh:
 		return ppd, nil
 	case <-a.signals.stop:
-		return nil, common.ErrPacketToMessageRoutineStopped
+		return replyOr(md, common.ErrPacketToMessageRoutineStopped)
 	case <-timer.C:
-		return nil, common.ErrTransactionFailedByTimeout
+		return replyOr(md, common.ErrTransactionFailedByTimeout)
+	}
+}
+
+// replyOr returns the reply if one is already waiting on md.ResponseMsgCh, and
+// err otherwise. When a reply and the stop signal (or the timer) are ready
+// together, select picks one of them at random; a reply that has arrived must
+// not be thrown away, because the server has already acted on the request.
+func replyOr(md *core.MsgData, err error) (*core.PacketParserData, error) {
+	select {
+	case ppd := <-md.ResponseMsgCh:
+		return ppd, nil
+	default:
+		return nil, err
 	}
 }
 

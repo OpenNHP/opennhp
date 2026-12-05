@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/OpenNHP/opennhp/nhp/common"
@@ -25,11 +26,16 @@ type RegistrationResult struct {
 func (r RegistrationResult) JSON() string {
 	bytes, err := json.Marshal(r)
 	if err != nil {
-		return `{"errCode":"1","errMsg":"failed to encode registration result"}`
+		return fmt.Sprintf(`{"errCode":%q,"errMsg":"failed to encode registration result"}`, common.ErrJsonParseFailed.ErrorCode())
 	}
 	return string(bytes)
 }
 
+// registrationErrorCode returns the error code reported for err. An error that
+// carries a code keeps it, as the nhp/common and nhp/core errors do. The
+// errors that do not are coded the way the knock path codes them (knock.go): a
+// server reply that does not parse is a JSON parse failure, and anything else
+// is a failure to encrypt or send the request.
 func registrationErrorCode(err error) string {
 	type coder interface{ ErrorCode() string }
 	if coded, ok := err.(coder); ok {
@@ -37,7 +43,12 @@ func registrationErrorCode(err error) string {
 			return code
 		}
 	}
-	return "1"
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &syntaxErr) || errors.As(err, &typeErr) {
+		return common.ErrJsonParseFailed.ErrorCode()
+	}
+	return common.ErrPacketEncryptionFailed.ErrorCode()
 }
 
 func cipherSchemeFor(cipherType int) int {
@@ -55,18 +66,16 @@ func validRegistrationCipherType(cipherType int) bool {
 	return cipherType == int(core.ECC_CURVE25519) || cipherType == int(core.ECC_SM2)
 }
 
-// AgentHoldsRegistrationKey reports whether a's current device identity is the
+// agentHoldsRegistrationKey reports whether a's current device identity is the
 // one that privateKeyBase64 + cipherType would produce. It compares derived
-// PUBLIC keys, not the raw config string, so an agent started from a sealed key
-// still matches the plaintext key the caller supplies, and the SDK init-with-key
-// path (AgentStartedWithKey) can tell "already holds this key" from "holds a
-// different key". Any uncertainty (nil agent/config, bad base64, unsupported
-// key, scheme mismatch, or no device yet) returns false, which routes callers
-// to the safe "close the agent first" path. The device is read only through
-// the deviceMutex-guarded
-// PublicKeyBase64ByCipherScheme (which returns "" when there is none), never
-// directly here, so this stays race-free against a device swap.
-func AgentHoldsRegistrationKey(a *UdpAgent, privateKeyBase64 string, cipherType int) bool {
+// public keys, not the config string, so the answer does not depend on how the
+// agent's own key is stored. Any uncertainty (nil agent or config, bad base64,
+// unsupported key, scheme mismatch, or no device yet) returns false, which
+// routes callers to the safe "close the agent first" path. The device is read
+// only through PublicKeyBase64ByCipherScheme, which takes deviceMutex and
+// returns "" when there is no device, so this is race-free against a device
+// swap.
+func agentHoldsRegistrationKey(a *UdpAgent, privateKeyBase64 string, cipherType int) bool {
 	if a == nil || a.config == nil || privateKeyBase64 == "" {
 		return false
 	}
@@ -76,7 +85,9 @@ func AgentHoldsRegistrationKey(a *UdpAgent, privateKeyBase64 string, cipherType 
 	if agentCipherScheme(a) != cipherSchemeFor(cipherType) {
 		return false
 	}
-	priv, err := base64.StdEncoding.DecodeString(privateKeyBase64)
+	// The same check StartWithKey makes, so a key it would refuse is never
+	// reported as the key an agent already holds.
+	priv, err := decodeAgentKey(privateKeyBase64)
 	if err != nil {
 		return false
 	}
@@ -104,7 +115,7 @@ func AgentStartedWithKey(a *UdpAgent, privateKeyBase64 string, cipherType int) b
 	if a == nil || a.configSource != ConfigSourceMemory {
 		return false
 	}
-	return AgentHoldsRegistrationKey(a, privateKeyBase64, cipherType)
+	return agentHoldsRegistrationKey(a, privateKeyBase64, cipherType)
 }
 
 // StartWithKey starts an agent in memory config mode with privateKey (base64)
@@ -123,8 +134,10 @@ func StartWithKey(workingDir string, logLevel int, privateKey string, cipherType
 	if !validRegistrationCipherType(cipherType) {
 		return nil, fmt.Errorf("cipherType must be 0 (Curve25519) or 1 (SM2)")
 	}
-	if _, err := base64.StdEncoding.DecodeString(privateKey); err != nil {
-		return nil, fmt.Errorf("private key is not valid base64")
+	// Checking the key here refuses a bad one before Start replaces the logger
+	// and creates the log directory.
+	if _, err := decodeAgentKey(privateKey); err != nil {
+		return nil, err
 	}
 	instance := &UdpAgent{}
 	instance.UseInMemoryConfig(&Config{
@@ -136,6 +149,21 @@ func StartWithKey(workingDir string, logLevel int, privateKey string, cipherType
 		return nil, err
 	}
 	return instance, nil
+}
+
+// decodeAgentKey decodes a base64 private key and checks it the way
+// core.NewDevice will: the device derives a Curve25519 and an SM2 identity from
+// the same bytes, so the key has to be usable for both, whichever scheme the
+// agent runs under.
+func decodeAgentKey(privateKeyBase64 string) ([]byte, error) {
+	priv, err := base64.StdEncoding.DecodeString(privateKeyBase64)
+	if err != nil {
+		return nil, fmt.Errorf("private key is not valid base64")
+	}
+	if core.ECDHFromKey(core.ECC_CURVE25519, priv) == nil || core.ECDHFromKey(core.ECC_SM2, priv) == nil {
+		return nil, fmt.Errorf("private key is not a usable key")
+	}
+	return priv, nil
 }
 
 func agentCipherScheme(a *UdpAgent) int {
@@ -164,7 +192,7 @@ func registrationIdentity(email string, deviceId string, orgId string, userData 
 	data := map[string]any{}
 	if userData != "" {
 		if err := json.Unmarshal([]byte(userData), &data); err != nil {
-			return requestIdentity{}, fmt.Errorf("userData is not valid JSON")
+			return requestIdentity{}, fmt.Errorf("userData must be a JSON object")
 		}
 		if data == nil {
 			// userData was the JSON literal null.
@@ -216,7 +244,11 @@ func prepareRegistration(a *UdpAgent, email string, deviceId string, orgId strin
 		return invalidRegistration("email, aspId, resId, and cluster are required"), requestIdentity{}, nil
 	}
 	if a == nil || !a.IsRunning() {
-		return invalidRegistration("initialize the agent with its key and add its server before registering"), requestIdentity{}, nil
+		// The code the knock exports return for the same condition.
+		return RegistrationResult{
+			ErrCode: common.ErrNoAgentInstance.ErrorCode(),
+			ErrMsg:  "initialize the agent with its key and add its server before registering",
+		}, requestIdentity{}, nil
 	}
 	id, err := registrationIdentity(email, deviceId, orgId, userData)
 	if err != nil {
@@ -238,6 +270,10 @@ func prepareRegistration(a *UdpAgent, email string, deviceId string, orgId strin
 // emails the code to email. The registration identity travels only in this
 // request: the agent's knock identity is not read or written, so the call is
 // safe alongside the knock loop and alongside other registration calls.
+//
+// The server does not answer NHP-OTP, so success means only that the request
+// was accepted for sending. Whether it reached the server, and whether the
+// email went out, is not known here.
 func RequestRegistrationOtp(a *UdpAgent, email string, deviceId string, orgId string, userData string, aspId string, resId string, cluster string) RegistrationResult {
 	result, id, target := prepareRegistration(a, email, deviceId, orgId, userData, aspId, resId, cluster)
 	if target == nil {
@@ -255,8 +291,8 @@ func RequestRegistrationOtp(a *UdpAgent, email string, deviceId string, orgId st
 // RegisterDevice submits the one-time password from RequestRegistrationOtp to
 // register the running agent's public key. Like RequestRegistrationOtp, it
 // leaves the agent's knock identity untouched. It blocks until the server
-// replies, the transaction times out, or the agent stops; a server address
-// that cannot be dialed fails at once. See awaitResponseWithin for the bound.
+// replies, the wait times out, or the agent stops. See awaitResponseWithin for
+// the bound.
 func RegisterDevice(a *UdpAgent, email string, deviceId string, orgId string, userData string, aspId string, resId string, cluster string, otp string) RegistrationResult {
 	if otp == "" {
 		return invalidRegistration("otp is required")
@@ -266,18 +302,42 @@ func RegisterDevice(a *UdpAgent, email string, deviceId string, orgId string, us
 		return result
 	}
 	ack, err := a.registerPublicKeyAs(id, otp, target)
-	if ack != nil {
+	if ack == nil {
+		// No reply to report: the request failed here, the wait ended, the
+		// reply was of another type, or it did not parse. registerPublicKeyAs
+		// returns an error in each of those cases; should that ever change, an
+		// empty outcome must still not read as success.
+		result.ErrCode = common.ErrJsonParseFailed.ErrorCode()
+		result.ErrMsg = "no reply to report"
+		if err != nil {
+			result.ErrCode = registrationErrorCode(err)
+			result.ErrMsg = err.Error()
+		}
+		return result
+	}
+	result.AuthServiceId = ack.AuthServiceId
+	result.ExpiresAt = ack.ExpiresAt
+	switch {
+	case err == nil:
+		// registerPublicKeyAs returns no error only for a reply whose errCode
+		// is success.
+		result.ErrCode = common.ErrSuccess.ErrorCode()
+	case ack.ErrCode != "":
+		// Refused: the server's own code and message.
 		result.ErrCode = ack.ErrCode
 		result.ErrMsg = ack.ErrMsg
-		result.AuthServiceId = ack.AuthServiceId
-		result.ExpiresAt = ack.ExpiresAt
-	}
-	if err != nil && result.ErrCode == "" {
-		result.ErrCode = registrationErrorCode(err)
-		result.ErrMsg = err.Error()
-	}
-	if result.ErrCode == "" {
-		result.ErrCode = common.ErrSuccess.ErrorCode()
+		if result.ErrMsg == "" {
+			result.ErrMsg = err.Error()
+		}
+	default:
+		// The server answered without an error code (an empty reply, or a
+		// plugin that returned an error with no code). The request did arrive,
+		// so this is not reported as a failure to send.
+		result.ErrCode = common.ErrJsonParseFailed.ErrorCode()
+		result.ErrMsg = ack.ErrMsg
+		if result.ErrMsg == "" {
+			result.ErrMsg = "server reply carries no error code"
+		}
 	}
 	return result
 }

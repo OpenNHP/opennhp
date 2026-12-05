@@ -478,6 +478,8 @@ func registrationJSON(result agent.RegistrationResult) *C.char {
 // nhp_agent_add_resource): for a server added with nhp_agent_add_server that is
 // the server's public key. The request carries the identity passed here; the
 // agent's own knock identity is not changed.
+// The server does not answer this request, so errCode "0" means it was accepted
+// for sending, not that it arrived or that the email went out.
 // The caller must free the returned string with nhp_free_cstring.
 //
 //export nhp_agent_request_otp
@@ -489,8 +491,11 @@ func nhp_agent_request_otp(email *C.char, deviceId *C.char, orgId *C.char, userD
 }
 
 // Register the initialized agent's public key with the one-time password from
-// nhp_agent_request_otp. Pass the same email, aspId, resId and cluster.
-// Blocks until the server replies, for at most about 6 seconds.
+// nhp_agent_request_otp. Pass the same email, deviceId, aspId, resId and cluster: the
+// server issues the code for that user and device.
+// Blocks until the server replies. Without a reply it returns after 5 to 6
+// seconds, counted from when the server address is known (a host name is
+// resolved first), and it returns early if the agent is closed.
 // The caller must free the returned string with nhp_free_cstring.
 //
 //export nhp_agent_register

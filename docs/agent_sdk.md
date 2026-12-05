@@ -492,6 +492,76 @@ func nhp_privkey_to_pubkey(cipherType C.int, privateBase64 *C.char) *C.char {
 }
 ```
 
+### 1.3 Starting with a stored key and registering the device
+
+A mobile app usually keeps the agent's private key in the platform secure store (iOS Keychain, Android Keystore) instead of in `etc/config.toml`. Three SDK functions cover that case: one starts the agent on a key the app supplies, and two register that key's public half with the nhp-server through an emailed one-time password (OTP).
+
+| C export (Windows, Linux, macOS, Android) | iOS (gomobile) | Purpose |
+| --- | --- | --- |
+| `nhp_agent_init_with_key` | `NhpAgentInitWithKey` | Start the agent on a key held by the app |
+| `nhp_agent_request_otp` | `NhpAgentRequestOtp` | Ask the server to email a one-time password |
+| `nhp_agent_register` | `NhpAgentRegister` | Register the agent's public key with that password |
+
+```c
+bool  nhp_agent_init_with_key(char* workingDir, int logLevel, char* privateKey, int cipherType);
+char* nhp_agent_request_otp(char* email, char* deviceId, char* orgId, char* userData,
+                            char* aspId, char* resId, char* cluster);
+char* nhp_agent_register(char* email, char* deviceId, char* orgId, char* userData,
+                         char* aspId, char* resId, char* cluster, char* otp);
+```
+
+**Starting with a key.** `privateKey` is the base64 private key and `cipherType` is `0` for Curve25519 or `1` for SM2. The agent starts in memory config mode: nothing under `workingDir/etc` is read and no config watcher is armed, so a `config.toml` on disk cannot replace the key, the cipher scheme or the identity. `workingDir` is used only for logs. Servers, resources and the knock identity are then added in code with `nhp_agent_add_server`, `nhp_agent_add_resource` and `nhp_agent_set_knock_user`. The function returns `false` for an empty key, a key that is not base64 or has the wrong length, or any other `cipherType`.
+
+If an agent is already initialized, `nhp_agent_init_with_key` returns `true` only when that agent was itself started this way with the same key and cipher scheme. In every other case it returns `false` and leaves the running agent alone. That includes an agent started by `nhp_agent_init` whose `config.toml` holds the same key, because that agent still reads its configuration from disk. Call `nhp_agent_close` first.
+
+**Registering.** Both registration functions run on the agent that is already initialized, so call `nhp_agent_init_with_key` and `nhp_agent_add_server` before them.
+
+- `email` is where the server sends the code, and it is the user id of the request. It is also added to the user data as `email`.
+- `deviceId` and `orgId` are sent as given.
+- `userData` is a JSON object in a string, or an empty string.
+- `aspId` and `resId` name the authentication service provider and the resource.
+- `cluster` is the cluster name, as in `nhp_agent_add_resource`: for a server added with `nhp_agent_add_server`, pass that server's base64 public key.
+- `otp` is the code from the email. Pass the same `email`, `aspId`, `resId` and `cluster` to both calls.
+
+The request carries the identity passed in these arguments. The agent's own knock identity (set with `nhp_agent_set_knock_user`) is not changed, so the functions can be called while the knock loop is running. `nhp_agent_register` blocks until the server replies. With no reply it returns `"50003"` when the transaction times out after 5 seconds, and in no case later than about 6 seconds. It returns at once with `"51002"` when the server address cannot be reached, and it returns with an error when the agent is closed while the call waits.
+
+**Logging.** The bodies of the OTP and register requests are not written to the logs under `workingDir/logs`, only their size, so the one-time password and the user data never reach a log file. The `email` does: as the user id it labels the agent's own log lines for these requests, the same way knock requests are labeled. Pass `logLevel` `0` to write no logs at all.
+
+Both return a JSON string, which the caller frees with `nhp_free_cstring` (the iOS functions return a plain string):
+
+| Field | Meaning |
+| --- | --- |
+| `errCode` | `"0"` on success, otherwise an error code from [`nhp/common/errors.go`](https://github.com/OpenNHP/opennhp/blob/main/nhp/common/errors.go) (`"51101"` for a missing or malformed argument) |
+| `errMsg` | Error description; omitted on success |
+| `publicKey` | The agent's public key for its cipher scheme, which is the key being registered |
+| `aspId` | Echoed by the server on `nhp_agent_register` |
+| `expiresAt` | Unix seconds at which the registered key expires; omitted when keys do not expire or when registration failed |
+
+The result never contains the private key.
+
+```c
+// key_b64 comes from the platform secure store. Do not log it.
+if (!nhp_agent_init_with_key(working_dir, 3, key_b64, 0)) {
+    return -1;
+}
+nhp_agent_add_server(server_pubkey, "192.168.1.66", NULL, 62206, 1748908471);
+
+char* otp_result = nhp_agent_request_otp("user@example.com", device_id, "org-1", "",
+                                         "example", "demo", server_pubkey);
+// parse otp_result: errCode "0" means the email was requested
+nhp_free_cstring(otp_result);
+
+// the user types in the code from the email
+char* reg_result = nhp_agent_register("user@example.com", device_id, "org-1", "",
+                                      "example", "demo", server_pubkey, otp_code);
+// parse reg_result: errCode "0" means the public key is registered
+nhp_free_cstring(reg_result);
+
+nhp_agent_set_knock_user("user@example.com", device_id, "org-1", NULL);
+nhp_agent_add_resource("example", "demo", server_pubkey);
+nhp_agent_knockloop_start();
+```
+
 ## 2 Client Agent SDK Adaptation
 
 ### 2.1 Desktop SDK

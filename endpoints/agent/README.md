@@ -115,6 +115,13 @@ Both switch the agent to memory mode and must be called before `Start`.
   Don't knock until `ReinitWithKey` has run. A restart before it fails with
   `call ReinitWithKey, then restart` instead of coming back on a new random key.
 
+The C, Android and iOS bindings wrap the first form as
+`agent.StartWithKey(workDir, logLevel, privateKeyBase64, cipherType)`, which
+calls `UseInMemoryConfig` and `Start` for an app that keeps the key in the
+platform secure store. It accepts a plain base64 key only. Registering that key
+with the server (`agent.RequestRegistrationOtp`, `agent.RegisterDevice`) is
+described in [docs/agent_sdk.md](../../docs/agent_sdk.md), section 1.3.
+
 ## 4. Changing config at runtime
 
 With no file watcher, changes go through method calls. All of these work on a

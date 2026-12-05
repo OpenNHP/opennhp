@@ -124,43 +124,45 @@ func TestAgentCipherScheme(t *testing.T) {
 	}
 }
 
-func TestApplyRegistrationUser(t *testing.T) {
+func TestRegistrationIdentity(t *testing.T) {
 	t.Run("merges email into user data", func(t *testing.T) {
-		a := &UdpAgent{knockUser: &KnockUser{}}
-		if err := applyRegistrationUser(a, "user@example.com", "dev-1", "org-1", `{"role":"admin"}`); err != nil {
+		id, err := registrationIdentity("user@example.com", "dev-1", "org-1", `{"role":"admin"}`)
+		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if a.deviceId != "dev-1" {
-			t.Errorf("deviceId = %q, want dev-1", a.deviceId)
+		if id.deviceId != "dev-1" {
+			t.Errorf("deviceId = %q, want dev-1", id.deviceId)
 		}
-		if a.knockUser.UserId != "user@example.com" {
-			t.Errorf("UserId = %q, want user@example.com", a.knockUser.UserId)
+		if id.userId != "user@example.com" {
+			t.Errorf("userId = %q, want user@example.com", id.userId)
 		}
-		if a.knockUser.OrganizationId != "org-1" {
-			t.Errorf("OrganizationId = %q, want org-1", a.knockUser.OrganizationId)
+		if id.orgId != "org-1" {
+			t.Errorf("orgId = %q, want org-1", id.orgId)
 		}
-		if a.knockUser.UserData["email"] != "user@example.com" {
-			t.Errorf("UserData[email] = %v, want user@example.com", a.knockUser.UserData["email"])
+		if id.userData["email"] != "user@example.com" {
+			t.Errorf("userData[email] = %v, want user@example.com", id.userData["email"])
 		}
-		if a.knockUser.UserData["role"] != "admin" {
-			t.Errorf("UserData[role] = %v, want admin", a.knockUser.UserData["role"])
+		if id.userData["role"] != "admin" {
+			t.Errorf("userData[role] = %v, want admin", id.userData["role"])
 		}
 	})
 
-	t.Run("empty user data is allowed", func(t *testing.T) {
-		a := &UdpAgent{knockUser: &KnockUser{}}
-		if err := applyRegistrationUser(a, "u@e.com", "dev", "org", ""); err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if a.knockUser.UserData["email"] != "u@e.com" {
-			t.Errorf("UserData[email] = %v, want u@e.com", a.knockUser.UserData["email"])
-		}
-	})
+	// "null" is valid JSON and decodes to a nil map; writing the email into
+	// it would panic.
+	for _, userData := range []string{"", "null"} {
+		t.Run(fmt.Sprintf("user data %q is allowed", userData), func(t *testing.T) {
+			id, err := registrationIdentity("u@e.com", "dev", "org", userData)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if id.userData["email"] != "u@e.com" {
+				t.Errorf("userData[email] = %v, want u@e.com", id.userData["email"])
+			}
+		})
+	}
 
 	t.Run("invalid user data JSON is rejected", func(t *testing.T) {
-		a := &UdpAgent{knockUser: &KnockUser{}}
-		err := applyRegistrationUser(a, "u@e.com", "dev", "org", "{not json")
-		if err == nil {
+		if _, err := registrationIdentity("u@e.com", "dev", "org", "{not json"); err == nil {
 			t.Fatal("expected an error for malformed userData")
 		}
 	})
@@ -232,7 +234,7 @@ func TestPrepareRegistrationInputValidation(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result, target := prepareRegistration(a, tt.email, "dev", "org", "", tt.aspId, tt.resId, tt.cluster)
+			result, _, target := prepareRegistration(a, tt.email, "dev", "org", "", tt.aspId, tt.resId, tt.cluster)
 			if result.ErrCode != common.ErrInvalidInput.ErrorCode() {
 				t.Errorf("ErrCode = %q, want %q", result.ErrCode, common.ErrInvalidInput.ErrorCode())
 			}
@@ -248,7 +250,7 @@ func TestPrepareRegistrationInputValidation(t *testing.T) {
 func TestPrepareRegistrationRequiresRunningAgent(t *testing.T) {
 	for name, a := range map[string]*UdpAgent{"nil agent": nil, "stopped agent": {}} {
 		t.Run(name, func(t *testing.T) {
-			result, target := prepareRegistration(a, "u@e.com", "dev", "org", "", "asp", "res", "cl")
+			result, _, target := prepareRegistration(a, "u@e.com", "dev", "org", "", "asp", "res", "cl")
 			if result.ErrCode != common.ErrInvalidInput.ErrorCode() || target != nil {
 				t.Fatalf("expected refusal, got code=%q msg=%q target=%v", result.ErrCode, result.ErrMsg, target)
 			}
@@ -259,9 +261,8 @@ func TestPrepareRegistrationRequiresRunningAgent(t *testing.T) {
 // newRunningReusableAgent builds a started-enough running agent for the
 // register flow: it holds a real device (so PublicKeyBase64ByCipherScheme
 // works) and a known knock identity, but its cluster maps are empty so
-// registrationTarget fails after applyRegistrationUser has already mutated the
-// identity — which is exactly the window the save/restore must cover, and it
-// avoids any real network send. It also returns the base64 of the key its
+// registrationTarget fails and nothing is sent. Tests that need a send add a
+// server with addCapturedServer. It also returns the base64 of the key its
 // device holds.
 func newRunningReusableAgent(t *testing.T) (*UdpAgent, string) {
 	t.Helper()
@@ -304,20 +305,20 @@ func assertOriginalIdentity(t *testing.T, a *UdpAgent) {
 	}
 }
 
-func TestRequestRegistrationOtpRestoresRunningAgentIdentity(t *testing.T) {
+func TestRequestRegistrationOtpLeavesRunningAgentIdentity(t *testing.T) {
 	a, _ := newRunningReusableAgent(t)
 	res := RequestRegistrationOtp(
 		a, "new@user", "new-device", "new-org", `{"x":1}`, "asp", "res", "missing-cluster",
 	)
-	// The unknown cluster makes this fail, which is fine — we only care that the
-	// live agent's identity was put back after it was reused and mutated.
+	// The unknown cluster makes this fail, which is fine: we only care that the
+	// live agent's identity is the one it had before the call.
 	if res.ErrCode == common.ErrSuccess.ErrorCode() {
 		t.Fatalf("expected a failure result for an unknown cluster, got success: %+v", res)
 	}
 	assertOriginalIdentity(t, a)
 }
 
-func TestRegisterDeviceRestoresRunningAgentIdentity(t *testing.T) {
+func TestRegisterDeviceLeavesRunningAgentIdentity(t *testing.T) {
 	a, _ := newRunningReusableAgent(t)
 	res := RegisterDevice(
 		a, "new@user", "new-device", "new-org", `{"x":1}`, "asp", "res", "missing-cluster", "123456",
@@ -328,11 +329,12 @@ func TestRegisterDeviceRestoresRunningAgentIdentity(t *testing.T) {
 	assertOriginalIdentity(t, a)
 }
 
-// TestRegistrationIdentityUpdatesAreRaceFree hammers a running agent with
-// registration calls (each reuses it, overwrites its identity, then restores)
-// while another goroutine reads the identity the way the knock path does, under
-// knockUserMutex. Run under -race it proves SetDeviceId's write is synchronized
-// with those reads; before SetDeviceId took the lock this failed the detector.
+// TestRegistrationIdentityUpdatesAreRaceFree runs registration calls and the
+// SDK identity setters on a running agent while another goroutine reads the
+// identity the way the knock path does, under knockUserMutex. Run under -race
+// it proves SetDeviceId's write is synchronized with those reads (before
+// SetDeviceId took the lock this failed the detector) and that a registration
+// call reads nothing of the identity outside the lock.
 func TestRegistrationIdentityUpdatesAreRaceFree(t *testing.T) {
 	a, _ := newRunningReusableAgent(t)
 	stop := make(chan struct{})
@@ -356,10 +358,249 @@ func TestRegistrationIdentityUpdatesAreRaceFree(t *testing.T) {
 		RequestRegistrationOtp(
 			a, "new@user", "new-device", "new-org", "", "asp", "res", "missing-cluster",
 		)
+		a.SetDeviceId("orig-device")
+		a.SetKnockUser("orig@user", "orig-org", map[string]any{"k": "v"})
 	}
 	close(stop)
 	wg.Wait()
 	assertOriginalIdentity(t, a)
+}
+
+// addCapturedServer gives a (from newRunningReusableAgent) one server and a
+// buffered send queue that nothing drains, so a request the agent builds can
+// be read back from the queue instead of going to the network. It returns the
+// server's public key, which is the cluster reference for that server.
+func addCapturedServer(t *testing.T, a *UdpAgent) string {
+	t.Helper()
+	a.sendMsgCh = make(chan *core.MsgData, 4)
+	a.signals.stop = make(chan struct{})
+	serverPub := core.NewECDH(core.ECC_CURVE25519).PublicKeyBase64()
+	a.AddServer(&core.UdpPeer{
+		Type:         int(core.NHP_SERVER),
+		PubKeyBase64: serverPub,
+		Ip:           "127.0.0.1",
+		Port:         62206,
+	})
+	return serverPub
+}
+
+// nextCapturedMsg returns the next request the agent queued for sending.
+func nextCapturedMsg(t *testing.T, a *UdpAgent) *core.MsgData {
+	t.Helper()
+	select {
+	case md := <-a.sendMsgCh:
+		return md
+	case <-time.After(3 * time.Second):
+		t.Fatal("the agent queued no request")
+		return nil
+	}
+}
+
+// TestRequestRegistrationOtpSendsRegistrationIdentity verifies the OTP request
+// carries the identity the caller passed, not the agent's knock identity, and
+// that the agent's own identity is not written to carry it.
+func TestRequestRegistrationOtpSendsRegistrationIdentity(t *testing.T) {
+	a, _ := newRunningReusableAgent(t)
+	serverPub := addCapturedServer(t, a)
+
+	res := RequestRegistrationOtp(a, "new@user", "new-device", "new-org", `{"x":1}`, "example", "demo", serverPub)
+	if res.ErrCode != common.ErrSuccess.ErrorCode() {
+		t.Fatalf("RequestRegistrationOtp: %+v", res)
+	}
+	md := nextCapturedMsg(t, a)
+	if md.HeaderType != core.NHP_OTP {
+		t.Fatalf("HeaderType = %d, want NHP_OTP", md.HeaderType)
+	}
+	var msg common.AgentOTPMsg
+	if err := json.Unmarshal(md.Message, &msg); err != nil {
+		t.Fatalf("OTP message did not parse: %v", err)
+	}
+	if msg.UserId != "new@user" || msg.DeviceId != "new-device" || msg.OrganizationId != "new-org" {
+		t.Errorf("OTP message identity = %q/%q/%q, want the registration identity", msg.UserId, msg.DeviceId, msg.OrganizationId)
+	}
+	if msg.UserData["email"] != "new@user" || msg.UserData["x"] != float64(1) {
+		t.Errorf("OTP message UserData = %v, want the caller's data plus the email", msg.UserData)
+	}
+	if msg.AuthServiceId != "example" || msg.PublicKey != a.PublicKeyBase64ByCipherScheme() {
+		t.Errorf("OTP message aspId/pubKey = %q/%q", msg.AuthServiceId, msg.PublicKey)
+	}
+	assertOriginalIdentity(t, a)
+}
+
+// TestOverlappingRegisterDeviceCallsKeepAgentIdentity runs two RegisterDevice
+// calls that are in flight at the same time. Each must send its own identity,
+// and the agent must hold its own knock identity both while they wait for the
+// server and after they return. When registration installed its identity on
+// the agent and restored it afterwards, the second call saved the first call's
+// identity and put it back last, so the agent kept knocking under a
+// registration identity (and, in memory mode, restarted with it).
+func TestOverlappingRegisterDeviceCallsKeepAgentIdentity(t *testing.T) {
+	a, _ := newRunningReusableAgent(t)
+	serverPub := addCapturedServer(t, a)
+
+	type call struct{ email, device, org, otp string }
+	calls := []call{
+		{"a@reg", "dev-a", "org-a", "111111"},
+		{"b@reg", "dev-b", "org-b", "222222"},
+	}
+	results := make(chan RegistrationResult, len(calls))
+	for _, c := range calls {
+		go func() {
+			results <- RegisterDevice(a, c.email, c.device, c.org, "", "example", "demo", serverPub, c.otp)
+		}()
+	}
+
+	// Both requests are queued and both calls are now blocked on the reply.
+	pending := make([]*core.MsgData, 0, len(calls))
+	sent := map[string]common.AgentRegisterMsg{}
+	for range calls {
+		md := nextCapturedMsg(t, a)
+		if md.HeaderType != core.NHP_REG {
+			t.Fatalf("HeaderType = %d, want NHP_REG", md.HeaderType)
+		}
+		var msg common.AgentRegisterMsg
+		if err := json.Unmarshal(md.Message, &msg); err != nil {
+			t.Fatalf("register message did not parse: %v", err)
+		}
+		sent[msg.UserId] = msg
+		pending = append(pending, md)
+	}
+	for _, c := range calls {
+		msg, ok := sent[c.email]
+		if !ok {
+			t.Fatalf("no register message was sent as %q; sent %v", c.email, sent)
+		}
+		if msg.DeviceId != c.device || msg.OrganizationId != c.org || msg.OTP != c.otp || msg.UserData["email"] != c.email {
+			t.Errorf("register message for %q mixes identities: %+v", c.email, msg)
+		}
+	}
+	// The knock loop reads the identity at this point, with both calls in flight.
+	assertOriginalIdentity(t, a)
+
+	// Let the calls finish in the order they were queued.
+	for _, md := range pending {
+		md.ResponseMsgCh <- &core.PacketParserData{Error: common.ErrTransactionRepliedWithWrongType}
+	}
+	for range calls {
+		select {
+		case res := <-results:
+			if res.ErrCode != common.ErrTransactionRepliedWithWrongType.ErrorCode() {
+				t.Errorf("RegisterDevice result = %+v, want the transaction error", res)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("RegisterDevice did not return after its reply")
+		}
+	}
+	assertOriginalIdentity(t, a)
+}
+
+// TestAwaitResponseTimesOutAndLeavesRoomForALateAnswer covers a request the
+// device never answers (a full msgToPacketQueue drops it without a
+// transaction): the wait ends on its own timer, and an answer that arrives
+// after the caller left is absorbed by the channel's buffer instead of
+// blocking the device routine that writes it.
+func TestAwaitResponseTimesOutAndLeavesRoomForALateAnswer(t *testing.T) {
+	a, _ := newRunningReusableAgent(t)
+	a.signals.stop = make(chan struct{})
+	md := &core.MsgData{ResponseMsgCh: make(chan *core.PacketParserData, 1)}
+
+	start := time.Now()
+	ppd, err := a.awaitResponseWithin(md, 50*time.Millisecond)
+	if !errors.Is(err, common.ErrTransactionFailedByTimeout) || ppd != nil {
+		t.Fatalf("awaitResponseWithin = (%v, %v), want the timeout error", ppd, err)
+	}
+	if waited := time.Since(start); waited > 2*time.Second {
+		t.Fatalf("awaitResponseWithin took %v for a 50ms timeout", waited)
+	}
+
+	select {
+	case md.ResponseMsgCh <- &core.PacketParserData{Error: common.ErrTransactionFailedByTimeout}:
+	default:
+		t.Fatal("a late answer found no room: it would block a device routine")
+	}
+}
+
+// TestRegisterDeviceWaitIsBoundedByTheTransactionTimeout pins the bound the
+// register call uses, so the wait cannot quietly become unbounded again or
+// shorter than the transaction it is waiting for.
+func TestRegisterDeviceWaitIsBoundedByTheTransactionTimeout(t *testing.T) {
+	a, _ := newRunningReusableAgent(t)
+	transaction := time.Duration(a.device.LocalTransactionTimeout()) * time.Millisecond
+	if transaction <= 0 {
+		t.Fatalf("LocalTransactionTimeout = %v, want a positive bound", transaction)
+	}
+	if responseWaitMargin <= 0 || responseWaitMargin > transaction {
+		t.Fatalf("responseWaitMargin = %v, want a positive margin no longer than the transaction timeout (%v)", responseWaitMargin, transaction)
+	}
+}
+
+// TestRegisterDeviceReturnsWhenAgentStops covers a request that is still
+// waiting for its reply when the agent is stopped: the call returns instead of
+// holding the app's thread, and the answer the device writes on its way down
+// does not block.
+func TestRegisterDeviceReturnsWhenAgentStops(t *testing.T) {
+	a, _ := newRunningReusableAgent(t)
+	serverPub := addCapturedServer(t, a)
+
+	result := make(chan RegistrationResult, 1)
+	go func() {
+		result <- RegisterDevice(a, "new@user", "new-device", "new-org", "", "example", "demo", serverPub, "123456")
+	}()
+	md := nextCapturedMsg(t, a)
+
+	close(a.signals.stop)
+	select {
+	case res := <-result:
+		if res.ErrCode != common.ErrPacketToMessageRoutineStopped.ErrorCode() {
+			t.Errorf("RegisterDevice result = %+v, want the stopped error", res)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("RegisterDevice did not return after the agent stopped")
+	}
+
+	select {
+	case md.ResponseMsgCh <- &core.PacketParserData{Error: common.ErrTransactionFailedByClosedDevice}:
+	default:
+		t.Fatal("the device's answer found no room after the caller left")
+	}
+	assertOriginalIdentity(t, a)
+}
+
+// TestSendMessageRoutineAnswersWhenDialFails covers a request whose server
+// address cannot be dialed (no route, wrong address family for the network).
+// The request never reaches the device, so no transaction answers for it: the
+// send routine has to, or the caller waits forever. The channel is unbuffered
+// here, the way the knock and list callers make it, so the test also covers
+// them.
+func TestSendMessageRoutineAnswersWhenDialFails(t *testing.T) {
+	a, _ := newRunningReusableAgent(t)
+	a.sendMsgCh = make(chan *core.MsgData, 1)
+	a.signals.stop = make(chan struct{})
+	a.remoteConnectionMap = make(map[string]*UdpConn)
+	a.wg.Add(1)
+	go a.sendMessageRoutine()
+	t.Cleanup(func() {
+		close(a.signals.stop)
+		a.wg.Wait()
+	})
+
+	// A three-byte IP is neither IPv4 nor IPv6, so the dial fails on every
+	// platform without touching the network.
+	md := &core.MsgData{
+		RemoteAddr:    &net.UDPAddr{IP: net.IP{1, 2, 3}, Port: 62206},
+		HeaderType:    core.NHP_REG,
+		ResponseMsgCh: make(chan *core.PacketParserData),
+	}
+	a.sendMsgCh <- md
+
+	select {
+	case ppd := <-md.ResponseMsgCh:
+		if ppd == nil || !errors.Is(ppd.Error, common.ErrKnockServerNotFound) {
+			t.Fatalf("answer = %+v, want ErrKnockServerNotFound", ppd)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the send routine dropped an undialable request without answering its caller")
+	}
 }
 
 func TestAgentHoldsRegistrationKey(t *testing.T) {
@@ -406,6 +647,38 @@ func TestAgentHoldsRegistrationKey(t *testing.T) {
 	}
 	if !AgentHoldsRegistrationKey(sealed, keyB64, int(core.ECC_CURVE25519)) {
 		t.Error("expected true comparing by public key even when the config string differs (sealed key)")
+	}
+}
+
+// TestAgentStartedWithKeyRequiresMemoryMode verifies the init-with-key answer
+// for an existing agent: the key has to match AND the agent has to be in memory
+// mode. A file-configured agent on the very same key is refused, because
+// etc/config.toml can still replace that key.
+func TestAgentStartedWithKeyRequiresMemoryMode(t *testing.T) {
+	a, keyB64 := newRunningReusableAgent(t)
+	curve := int(core.ECC_CURVE25519)
+	if !AgentHoldsRegistrationKey(a, keyB64, curve) {
+		t.Fatal("fixture agent does not hold its own key")
+	}
+
+	// The fixture's zero configSource is ConfigSourceFile.
+	if AgentStartedWithKey(a, keyB64, curve) {
+		t.Error("expected false for a file-configured agent, even on the same key")
+	}
+
+	a.configSource = ConfigSourceMemory
+	if !AgentStartedWithKey(a, keyB64, curve) {
+		t.Error("expected true for a memory-mode agent on the same key and scheme")
+	}
+	other := base64.StdEncoding.EncodeToString(core.NewECDH(core.ECC_CURVE25519).PrivateKey())
+	if AgentStartedWithKey(a, other, curve) {
+		t.Error("expected false for a memory-mode agent on a different key")
+	}
+	if AgentStartedWithKey(a, keyB64, int(core.ECC_SM2)) {
+		t.Error("expected false for a mismatched cipher scheme")
+	}
+	if AgentStartedWithKey(nil, keyB64, curve) {
+		t.Error("expected false for a nil agent")
 	}
 }
 
@@ -541,8 +814,8 @@ func TestStartWithKeyIgnoresConfigFile(t *testing.T) {
 			}
 			defer a.Stop()
 
-			if !AgentHoldsRegistrationKey(a, key, cipherType) {
-				t.Fatal("agent does not hold the key it was started with")
+			if !AgentStartedWithKey(a, key, cipherType) {
+				t.Fatal("agent does not count as started with the key it was started with")
 			}
 			if configWatchesArmed() {
 				t.Fatal("StartWithKey armed a config watcher")
@@ -608,10 +881,10 @@ func TestRequestRegistrationOtpSendsFromInitializedAgent(t *testing.T) {
 	}
 }
 
-// TestRegistrationKeepsIdentityAcrossRestart verifies the identity restore also
-// reaches memory mode's restart template. applyRegistrationUser records the
-// registration identity there through SetKnockUser; a restore that bypassed it
-// would leave a restart coming back as the registration email.
+// TestRegistrationKeepsIdentityAcrossRestart verifies registration does not
+// reach memory mode's restart template either. SetKnockUser records an identity
+// there, so a registration that went through it would leave a restart coming
+// back as the registration email.
 func TestRegistrationKeepsIdentityAcrossRestart(t *testing.T) {
 	resetConfigWatches()
 	key := base64.StdEncoding.EncodeToString(core.NewECDH(core.ECC_CURVE25519).PrivateKey())

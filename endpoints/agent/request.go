@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"net"
+	"time"
 
 	"github.com/OpenNHP/opennhp/nhp/common"
 	"github.com/OpenNHP/opennhp/nhp/core"
@@ -11,17 +12,88 @@ import (
 
 // note: code in request.go is for nhp-agent to send request to nhp-server.
 
-func (a *UdpAgent) RequestOtp(target *KnockTarget) error {
+// requestIdentity is the user identity an OTP or register message is built
+// from. It is a value, so a caller can send one request under an identity other
+// than the agent's own without writing that identity into the agent.
+type requestIdentity struct {
+	userId   string
+	deviceId string
+	orgId    string
+	userData map[string]any
+}
+
+// currentRequestIdentity copies the agent's knock identity under
+// knockUserMutex. UserData is the agent's own map, not a copy: SetKnockUser
+// replaces that map and never writes into it.
+func (a *UdpAgent) currentRequestIdentity() requestIdentity {
 	a.knockUserMutex.RLock()
+	defer a.knockUserMutex.RUnlock()
+	id := requestIdentity{deviceId: a.deviceId}
+	if a.knockUser != nil {
+		id.userId = a.knockUser.UserId
+		id.orgId = a.knockUser.OrganizationId
+		id.userData = a.knockUser.UserData
+	}
+	return id
+}
+
+// responseWaitMargin is how long past the device's transaction timeout
+// awaitResponse keeps waiting. The transaction's own timer starts only once
+// the device has encrypted the request, a little after the caller queued it,
+// so the margin lets the transaction's answer win whenever there is one.
+const responseWaitMargin = time.Second
+
+// awaitResponse waits for the reply to a request queued on sendMsgCh. See
+// awaitResponseWithin.
+func (a *UdpAgent) awaitResponse(md *core.MsgData) (*core.PacketParserData, error) {
+	timeout := time.Duration(a.device.LocalTransactionTimeout())*time.Millisecond + responseWaitMargin
+	return a.awaitResponseWithin(md, timeout)
+}
+
+// awaitResponseWithin waits for the reply on md.ResponseMsgCh, for at most
+// timeout and no longer than the agent runs.
+//
+// The device answers that channel when its transaction completes, fails or
+// times out, but a request can be lost before it has a transaction: a full
+// msgToPacketQueue drops it, and so does a Stop that wins the race with the
+// enqueue. A caller that only receives then waits forever, and for the SDK
+// exports that is an app thread that never comes back. The timer and the stop
+// signal bound the wait for every such path.
+//
+// Because the caller may now leave first, md.ResponseMsgCh must be buffered
+// and must not be closed by the caller: a late answer has to find room instead
+// of blocking a device routine, or panicking on a closed channel.
+func (a *UdpAgent) awaitResponseWithin(md *core.MsgData, timeout time.Duration) (*core.PacketParserData, error) {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case ppd := <-md.ResponseMsgCh:
+		return ppd, nil
+	case <-a.signals.stop:
+		return nil, common.ErrPacketToMessageRoutineStopped
+	case <-timer.C:
+		return nil, common.ErrTransactionFailedByTimeout
+	}
+}
+
+func (a *UdpAgent) RequestOtp(target *KnockTarget) error {
+	return a.requestOtpAs(a.currentRequestIdentity(), target)
+}
+
+// requestOtpAs sends NHP-OTP under id. The SDK registration path passes the
+// registration identity here instead of installing it on the agent, so the
+// agent's knock identity is never touched and concurrent calls cannot leave
+// one call's identity behind.
+func (a *UdpAgent) requestOtpAs(id requestIdentity, target *KnockTarget) error {
 	otpMsg := &common.AgentOTPMsg{
-		UserId:         a.knockUser.UserId,
-		DeviceId:       a.deviceId,
-		OrganizationId: a.knockUser.OrganizationId,
+		UserId:         id.userId,
+		DeviceId:       id.deviceId,
+		OrganizationId: id.orgId,
 		AuthServiceId:  target.AuthServiceId,
 		PublicKey:      a.PublicKeyBase64ByCipherScheme(),
-		UserData:       a.knockUser.UserData,
+		UserData:       id.userData,
 	}
-	a.knockUserMutex.RUnlock()
 	otpBytes, _ := json.Marshal(otpMsg) //nolint:gosec // G117: Passcode is unset here (this builds the OTP *request*, not a response) and the message is sent over the encrypted NHP channel, not logged
 
 	serverPeer := target.GetServerPeerForScheme(a.config.DefaultCipherScheme)
@@ -76,17 +148,21 @@ func (a *UdpAgent) RequestOtp(target *KnockTarget) error {
 }
 
 func (a *UdpAgent) RegisterPublicKey(otp string, target *KnockTarget) (rakMsg *common.ServerRegisterAckMsg, err error) {
-	a.knockUserMutex.RLock()
+	return a.registerPublicKeyAs(a.currentRequestIdentity(), otp, target)
+}
+
+// registerPublicKeyAs sends NHP-REG under id and waits for the reply. See
+// requestOtpAs for why the identity is an argument.
+func (a *UdpAgent) registerPublicKeyAs(id requestIdentity, otp string, target *KnockTarget) (rakMsg *common.ServerRegisterAckMsg, err error) {
 	regMsg := &common.AgentRegisterMsg{
-		UserId:         a.knockUser.UserId,
-		DeviceId:       a.deviceId,
-		OrganizationId: a.knockUser.OrganizationId,
+		UserId:         id.userId,
+		DeviceId:       id.deviceId,
+		OrganizationId: id.orgId,
 		AuthServiceId:  target.AuthServiceId,
 		OTP:            otp,
 		PublicKey:      a.PublicKeyBase64ByCipherScheme(),
-		UserData:       a.knockUser.UserData,
+		UserData:       id.userData,
 	}
-	a.knockUserMutex.RUnlock()
 	regBytes, _ := json.Marshal(regMsg)
 
 	serverPeer := target.GetServerPeerForScheme(a.config.DefaultCipherScheme)
@@ -114,7 +190,8 @@ func (a *UdpAgent) RegisterPublicKey(otp string, target *KnockTarget) (rakMsg *c
 		Compress:      true,
 		Message:       regBytes,
 		PeerPk:        serverPeer.PublicKey(),
-		ResponseMsgCh: make(chan *core.PacketParserData),
+		// Buffered, and never closed here: see awaitResponseWithin.
+		ResponseMsgCh: make(chan *core.PacketParserData, 1),
 	}
 
 	if !a.IsRunning() {
@@ -131,9 +208,13 @@ func (a *UdpAgent) RegisterPublicKey(otp string, target *KnockTarget) (rakMsg *c
 		return nil, common.ErrPacketToMessageRoutineStopped
 	}
 
-	// block until transaction completes
-	serverPpd := <-regMd.ResponseMsgCh
-	close(regMd.ResponseMsgCh)
+	// block until the transaction completes, the agent stops, or the wait
+	// times out
+	serverPpd, waitErr := a.awaitResponse(regMd)
+	if waitErr != nil {
+		log.Error("agent(%s#%d)[RegisterPublicKey] no response from server %s: %v", regMsg.UserId, regMd.TransactionId, addrStr, waitErr)
+		return nil, waitErr
+	}
 
 	if serverPpd.Error != nil {
 		log.Error("agent(%s#%d)[RegisterPublicKey] failed to receive response from server %s: %v", regMsg.UserId, regMd.TransactionId, addrStr, serverPpd.Error)

@@ -52,17 +52,22 @@ func NhpAgentInit(workingDir string, logLevel int) bool {
 // NhpAgentSetKnockUser.
 //
 // If an agent is already initialized, this returns true only when that agent
-// already holds exactly this key and cipher scheme; otherwise it returns false
-// (the agent is never silently re-keyed — close it first).
+// was itself started this way and holds exactly this key and cipher scheme.
+// Otherwise it returns false and the agent is left as it is: it is never
+// silently re-keyed, and an agent started by NhpAgentInit still reads
+// workingDir/etc, so it cannot give the guarantee above even when its key
+// matches. Close it first.
 func NhpAgentInitWithKey(workingDir string, logLevel int, privateKey string, cipherType int) bool {
 	if privateKey == "" {
 		return false
 	}
 	if gAgentInstance != nil {
-		// Already initialized: success only if it holds this exact key+scheme.
-		// Returning true for a different key would leave the caller knocking
-		// with the wrong identity and no error.
-		return agent.AgentHoldsRegistrationKey(gAgentInstance, privateKey, cipherType)
+		// Already initialized: success only if it is a memory-mode agent on this
+		// exact key+scheme. Returning true for a different key would leave the
+		// caller knocking with the wrong identity and no error; returning true
+		// for a file-configured agent would leave config.toml able to replace
+		// the key the caller believes is fixed.
+		return agent.AgentStartedWithKey(gAgentInstance, privateKey, cipherType)
 	}
 	// Start installs the key itself (UseInMemoryConfig), so the agent is fully
 	// keyed before it is published as gAgentInstance.
@@ -421,8 +426,10 @@ func NhpPrivkeyToPubkey(cipherType int, privateBase64 string) string {
 
 // Request a one-time password so the initialized agent's key can be registered.
 // The server emails the code to email. Call NhpAgentInitWithKey and
-// NhpAgentAddServer first; cluster is that server's public key. The agent's
-// knock identity is unchanged afterwards.
+// NhpAgentAddServer first. cluster is the nhp-server cluster name (see
+// NhpAgentAddResource): for a server added with NhpAgentAddServer that is the
+// server's public key. The request carries the identity passed here; the
+// agent's own knock identity is not changed.
 func NhpAgentRequestOtp(email string, deviceId string, orgId string, userData string, aspId string, resId string, cluster string) string {
 	return agent.RequestRegistrationOtp(
 		gAgentInstance, email, deviceId, orgId, userData, aspId, resId, cluster,
@@ -431,6 +438,7 @@ func NhpAgentRequestOtp(email string, deviceId string, orgId string, userData st
 
 // Register the initialized agent's public key with the one-time password from
 // NhpAgentRequestOtp. Pass the same email, aspId, resId and cluster.
+// Blocks until the server replies, for at most about 6 seconds.
 func NhpAgentRegister(email string, deviceId string, orgId string, userData string, aspId string, resId string, cluster string, otp string) string {
 	return agent.RegisterDevice(
 		gAgentInstance, email, deviceId, orgId, userData, aspId, resId, cluster, otp,

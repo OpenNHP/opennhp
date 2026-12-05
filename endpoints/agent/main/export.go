@@ -72,8 +72,11 @@ func nhp_agent_init(workingDir *C.char, logLevel C.int) bool {
 // nhp_agent_add_resource, and set the identity with nhp_agent_set_knock_user.
 //
 // If an agent is already initialized, this returns true only when that agent
-// already holds exactly this key and cipher scheme; otherwise it returns false
-// (the agent is never silently re-keyed — close it first).
+// was itself started this way and holds exactly this key and cipher scheme.
+// Otherwise it returns false and the agent is left as it is: it is never
+// silently re-keyed, and an agent started by nhp_agent_init still reads
+// workingDir/etc, so it cannot give the guarantee above even when its key
+// matches. Close it first.
 //
 //export nhp_agent_init_with_key
 func nhp_agent_init_with_key(workingDir *C.char, logLevel C.int, privateKey *C.char, cipherType C.int) bool {
@@ -82,10 +85,12 @@ func nhp_agent_init_with_key(workingDir *C.char, logLevel C.int, privateKey *C.c
 		return false
 	}
 	if gAgentInstance != nil {
-		// Already initialized: success only if it holds this exact key+scheme.
-		// Returning true for a different key would leave the caller knocking
-		// with the wrong identity and no error.
-		return agent.AgentHoldsRegistrationKey(gAgentInstance, key, int(cipherType))
+		// Already initialized: success only if it is a memory-mode agent on this
+		// exact key+scheme. Returning true for a different key would leave the
+		// caller knocking with the wrong identity and no error; returning true
+		// for a file-configured agent would leave config.toml able to replace
+		// the key the caller believes is fixed.
+		return agent.AgentStartedWithKey(gAgentInstance, key, int(cipherType))
 	}
 	// Start installs the key itself (UseInMemoryConfig), so the agent is fully
 	// keyed before it is published as gAgentInstance.
@@ -469,8 +474,10 @@ func registrationJSON(result agent.RegistrationResult) *C.char {
 
 // Request a one-time password so the initialized agent's key can be registered.
 // The server emails the code to email. Call nhp_agent_init_with_key and
-// nhp_agent_add_server first; cluster is that server's public key. The agent's
-// knock identity is unchanged afterwards.
+// nhp_agent_add_server first. cluster is the nhp-server cluster name (see
+// nhp_agent_add_resource): for a server added with nhp_agent_add_server that is
+// the server's public key. The request carries the identity passed here; the
+// agent's own knock identity is not changed.
 // The caller must free the returned string with nhp_free_cstring.
 //
 //export nhp_agent_request_otp
@@ -483,6 +490,7 @@ func nhp_agent_request_otp(email *C.char, deviceId *C.char, orgId *C.char, userD
 
 // Register the initialized agent's public key with the one-time password from
 // nhp_agent_request_otp. Pass the same email, aspId, resId and cluster.
+// Blocks until the server replies, for at most about 6 seconds.
 // The caller must free the returned string with nhp_free_cstring.
 //
 //export nhp_agent_register

@@ -59,10 +59,11 @@ func validRegistrationCipherType(cipherType int) bool {
 // one that privateKeyBase64 + cipherType would produce. It compares derived
 // PUBLIC keys, not the raw config string, so an agent started from a sealed key
 // still matches the plaintext key the caller supplies, and the SDK init-with-key
-// path can tell "already holds this key" from "holds a different key". Any
-// uncertainty (nil agent/config, bad base64, unsupported key, scheme mismatch,
-// or no device yet) returns false, which routes callers to the safe "close the
-// agent first" path. The device is read only through the deviceMutex-guarded
+// path (AgentStartedWithKey) can tell "already holds this key" from "holds a
+// different key". Any uncertainty (nil agent/config, bad base64, unsupported
+// key, scheme mismatch, or no device yet) returns false, which routes callers
+// to the safe "close the agent first" path. The device is read only through
+// the deviceMutex-guarded
 // PublicKeyBase64ByCipherScheme (which returns "" when there is none), never
 // directly here, so this stays race-free against a device swap.
 func AgentHoldsRegistrationKey(a *UdpAgent, privateKeyBase64 string, cipherType int) bool {
@@ -89,6 +90,21 @@ func AgentHoldsRegistrationKey(a *UdpAgent, privateKeyBase64 string, cipherType 
 	}
 	pub := e.PublicKeyBase64()
 	return pub != "" && pub == a.PublicKeyBase64ByCipherScheme()
+}
+
+// AgentStartedWithKey reports whether a is what StartWithKey(privateKeyBase64,
+// cipherType) would have produced: a memory-mode agent holding exactly that key
+// and cipher scheme. It is the SDK init-with-key answer for an agent that
+// already exists. Holding the key is not enough: a file-configured agent
+// (ConfigSourceFile, the nhp_agent_init path) reads etc/config.toml and keeps a
+// watcher on it, so a file on disk can still replace its key, scheme and
+// identity, which is exactly what starting with a key promises cannot happen.
+func AgentStartedWithKey(a *UdpAgent, privateKeyBase64 string, cipherType int) bool {
+	// configSource is set before Start and not written afterwards.
+	if a == nil || a.configSource != ConfigSourceMemory {
+		return false
+	}
+	return AgentHoldsRegistrationKey(a, privateKeyBase64, cipherType)
 }
 
 // StartWithKey starts an agent in memory config mode with privateKey (base64)
@@ -139,21 +155,37 @@ func invalidRegistration(msg string) RegistrationResult {
 	}
 }
 
-func applyRegistrationUser(a *UdpAgent, email string, deviceId string, orgId string, userData string) error {
+// registrationIdentity builds the identity an OTP or register message is sent
+// under: email is the user id and is also merged into userData (a JSON object,
+// or empty). It only builds a value. The agent's own knock identity is never
+// written, so the knock loop keeps its identity while a registration is in
+// flight and overlapping registration calls cannot interfere with each other.
+func registrationIdentity(email string, deviceId string, orgId string, userData string) (requestIdentity, error) {
 	data := map[string]any{}
 	if userData != "" {
 		if err := json.Unmarshal([]byte(userData), &data); err != nil {
-			return fmt.Errorf("userData is not valid JSON")
+			return requestIdentity{}, fmt.Errorf("userData is not valid JSON")
+		}
+		if data == nil {
+			// userData was the JSON literal null.
+			data = map[string]any{}
 		}
 	}
 	if email != "" {
 		data["email"] = email
 	}
-	a.SetDeviceId(deviceId)
-	a.SetKnockUser(email, orgId, data)
-	return nil
+	return requestIdentity{
+		userId:   email,
+		deviceId: deviceId,
+		orgId:    orgId,
+		userData: data,
+	}, nil
 }
 
+// registrationTarget resolves the server a registration request goes to.
+// cluster is a cluster name, as in AddResource: the [[Servers]] Name from
+// server.toml, or, for a server added with AddServer, its public key (AddServer
+// names a cluster after its key).
 func registrationTarget(a *UdpAgent, aspId string, resId string, cluster string) (*KnockTarget, error) {
 	resource := &KnockResource{
 		AuthServiceId: aspId,
@@ -174,19 +206,21 @@ func registrationTarget(a *UdpAgent, aspId string, resId string, cluster string)
 	}, nil
 }
 
-// prepareRegistration checks the inputs, applies the registration identity to
-// the running agent, and resolves the target server. Registration always runs
-// on the caller's initialized agent (StartWithKey, then AddServer): it never
-// starts a second agent and never re-keys the one it is given.
-func prepareRegistration(a *UdpAgent, email string, deviceId string, orgId string, userData string, aspId string, resId string, cluster string) (RegistrationResult, *KnockTarget) {
+// prepareRegistration checks the inputs, builds the registration identity, and
+// resolves the target server. Registration always runs on the caller's
+// initialized agent (StartWithKey, then AddServer): it never starts a second
+// agent, never re-keys the one it is given, and never changes its knock
+// identity.
+func prepareRegistration(a *UdpAgent, email string, deviceId string, orgId string, userData string, aspId string, resId string, cluster string) (RegistrationResult, requestIdentity, *KnockTarget) {
 	if email == "" || aspId == "" || resId == "" || cluster == "" {
-		return invalidRegistration("email, aspId, resId, and cluster are required"), nil
+		return invalidRegistration("email, aspId, resId, and cluster are required"), requestIdentity{}, nil
 	}
 	if a == nil || !a.IsRunning() {
-		return invalidRegistration("initialize the agent with its key and add its server before registering"), nil
+		return invalidRegistration("initialize the agent with its key and add its server before registering"), requestIdentity{}, nil
 	}
-	if err := applyRegistrationUser(a, email, deviceId, orgId, userData); err != nil {
-		return invalidRegistration(err.Error()), nil
+	id, err := registrationIdentity(email, deviceId, orgId, userData)
+	if err != nil {
+		return invalidRegistration(err.Error()), requestIdentity{}, nil
 	}
 	result := RegistrationResult{
 		PublicKey: a.PublicKeyBase64ByCipherScheme(),
@@ -195,66 +229,21 @@ func prepareRegistration(a *UdpAgent, email string, deviceId string, orgId strin
 	if err != nil {
 		result.ErrCode = registrationErrorCode(err)
 		result.ErrMsg = err.Error()
-		return result, nil
+		return result, requestIdentity{}, nil
 	}
-	return result, target
-}
-
-// knockIdentity is a value snapshot of the agent fields that
-// applyRegistrationUser overwrites, so the register flow can put the agent back
-// the way it found it.
-type knockIdentity struct {
-	hadUser  bool
-	user     KnockUser
-	deviceId string
-}
-
-// snapshotKnockIdentity copies a's knock user and device id under
-// knockUserMutex. It takes a value copy, not the *KnockUser pointer, because
-// SetKnockUser overwrites that struct's fields in place — a captured pointer
-// would just observe the overwrite.
-func snapshotKnockIdentity(a *UdpAgent) knockIdentity {
-	a.knockUserMutex.Lock()
-	defer a.knockUserMutex.Unlock()
-	snap := knockIdentity{deviceId: a.deviceId}
-	if a.knockUser != nil {
-		snap.hadUser = true
-		snap.user = *a.knockUser
-	}
-	return snap
-}
-
-// restoreKnockIdentity puts a snapshot back. It goes through SetKnockUser, not
-// a direct write, because in memory mode SetKnockUser also records the
-// identity in the restart template: applyRegistrationUser wrote the
-// registration identity there, and a direct write would leave it for the next
-// restart to come back with.
-func restoreKnockIdentity(a *UdpAgent, snap knockIdentity) {
-	a.SetDeviceId(snap.deviceId)
-	if snap.hadUser {
-		a.SetKnockUser(snap.user.UserId, snap.user.OrganizationId, snap.user.UserData)
-	}
+	return result, id, target
 }
 
 // RequestRegistrationOtp sends NHP-OTP for the running agent's key; the server
-// emails the code to email. The agent keeps its knock identity: the
-// registration identity is applied only for this request.
+// emails the code to email. The registration identity travels only in this
+// request: the agent's knock identity is not read or written, so the call is
+// safe alongside the knock loop and alongside other registration calls.
 func RequestRegistrationOtp(a *UdpAgent, email string, deviceId string, orgId string, userData string, aspId string, resId string, cluster string) RegistrationResult {
-	// prepareRegistration -> applyRegistrationUser overwrites the agent's knock
-	// identity. Snapshot it now and restore it on return so the agent keeps
-	// knocking as before. RequestOtp copies the identity into the message before
-	// it returns, so the restore cannot change what is sent. (A knock racing this
-	// call still sees the temporary identity for the duration, which is
-	// acceptable for the serial register-then-knock SDK flow.)
-	if a != nil && a.IsRunning() {
-		snap := snapshotKnockIdentity(a)
-		defer restoreKnockIdentity(a, snap)
-	}
-	result, target := prepareRegistration(a, email, deviceId, orgId, userData, aspId, resId, cluster)
+	result, id, target := prepareRegistration(a, email, deviceId, orgId, userData, aspId, resId, cluster)
 	if target == nil {
 		return result
 	}
-	if err := a.RequestOtp(target); err != nil {
+	if err := a.requestOtpAs(id, target); err != nil {
 		result.ErrCode = registrationErrorCode(err)
 		result.ErrMsg = err.Error()
 		return result
@@ -265,20 +254,18 @@ func RequestRegistrationOtp(a *UdpAgent, email string, deviceId string, orgId st
 
 // RegisterDevice submits the one-time password from RequestRegistrationOtp to
 // register the running agent's public key. Like RequestRegistrationOtp, it
-// leaves the agent's knock identity as it was.
+// leaves the agent's knock identity untouched. It blocks until the server
+// replies, the transaction times out, or the agent stops; a server address
+// that cannot be dialed fails at once. See awaitResponseWithin for the bound.
 func RegisterDevice(a *UdpAgent, email string, deviceId string, orgId string, userData string, aspId string, resId string, cluster string, otp string) RegistrationResult {
 	if otp == "" {
 		return invalidRegistration("otp is required")
 	}
-	if a != nil && a.IsRunning() {
-		snap := snapshotKnockIdentity(a)
-		defer restoreKnockIdentity(a, snap)
-	}
-	result, target := prepareRegistration(a, email, deviceId, orgId, userData, aspId, resId, cluster)
+	result, id, target := prepareRegistration(a, email, deviceId, orgId, userData, aspId, resId, cluster)
 	if target == nil {
 		return result
 	}
-	ack, err := a.RegisterPublicKey(otp, target)
+	ack, err := a.registerPublicKeyAs(id, otp, target)
 	if ack != nil {
 		result.ErrCode = ack.ErrCode
 		result.ErrMsg = ack.ErrMsg

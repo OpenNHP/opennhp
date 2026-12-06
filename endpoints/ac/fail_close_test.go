@@ -22,6 +22,28 @@ func TestFailCloseDefaultsToCurrentBehavior(t *testing.T) {
 	}
 }
 
+func TestFailCloseParsesAbsentAndExplicitValues(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		toml string
+		want bool
+	}{
+		{name: "absent", toml: "ACId = \"example\"\n", want: false},
+		{name: "explicit false", toml: "FailCloseOnServerLoss = false\n", want: false},
+		{name: "explicit true", toml: "FailCloseOnServerLoss = true\n", want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var cfg Config // A fresh value prevents a prior true from affecting the absent case.
+			if err := toml.Unmarshal([]byte(tc.toml), &cfg); err != nil {
+				t.Fatal(err)
+			}
+			if cfg.FailCloseOnServerLoss != tc.want {
+				t.Errorf("FailCloseOnServerLoss = %v, want %v", cfg.FailCloseOnServerLoss, tc.want)
+			}
+		})
+	}
+}
+
 // Whether losing every server opens the filter is decided by the config
 // alone, and the matrix is checked by running the decision.
 //
@@ -100,21 +122,18 @@ func TestServerLossNoticeIsOncePerOutage(t *testing.T) {
 	}
 }
 
-// Every shipped AC config documents the setting, says that fail-open also
-// opens FORWARD, and — the part a string check cannot see — places the
-// documented line where uncommenting it actually works.
+// Every shipped local AC config selects fail-closed, documents that fail-open
+// also opens FORWARD, and places the active setting at the TOML top level.
 //
 // TOML scopes every key after a [table] header into that table. The first
 // version of this change appended the block to the end of two files, which
-// put it under [Metrics] and [UserData]; an operator who followed the
-// comment would have set Metrics.FailCloseOnServerLoss, which
-// toml.Unmarshal silently discards. The AC would then fail OPEN during an
-// outage, with no error and no warning — the exact outcome the setting
-// exists to prevent, reached by doing what the file said.
+// put it under [Metrics] and [UserData]. Parsing the files as shipped catches
+// that mistake: the real Config.FailCloseOnServerLoss field stays false.
 func TestShippedConfigsDocumentTheSetting(t *testing.T) {
 	for _, p := range []string{
 		filepath.Join("main", "etc", "config.toml"),
 		filepath.Join("..", "..", "docker", "nhp-ac", "etc", "config.toml"),
+		filepath.Join("..", "..", "docker", "multicluster", "nhp-ac-c2", "etc", "config.toml"),
 		filepath.Join("..", "..", "deploy", "config-templates", "ac", "config.toml"),
 	} {
 		b, err := os.ReadFile(p)
@@ -131,23 +150,13 @@ func TestShippedConfigsDocumentTheSetting(t *testing.T) {
 			t.Errorf("%s documents the setting without saying FORWARD is opened too", p)
 		}
 
-		// Uncomment the documented line and parse the file for real. This
-		// is the check that catches a misplaced block: a key under a table
-		// header unmarshals into that table and is dropped.
-		live := regexp.MustCompile(`(?m)^#\s*FailCloseOnServerLoss\s*=.*$`).
-			ReplaceAllString(s, "FailCloseOnServerLoss = true")
-		if live == s {
-			t.Errorf("%s has no commented FailCloseOnServerLoss line to uncomment", p)
-			continue
-		}
 		var cfg Config
-		if err := toml.Unmarshal([]byte(live), &cfg); err != nil {
-			t.Errorf("%s does not parse after uncommenting the setting: %v", p, err)
+		if err := toml.Unmarshal(b, &cfg); err != nil {
+			t.Errorf("%s does not parse as shipped: %v", p, err)
 			continue
 		}
 		if !cfg.FailCloseOnServerLoss {
-			t.Errorf("%s: uncommenting the documented line does not set FailCloseOnServerLoss. "+
-				"It is almost certainly below a [table] header, so the key lands in that table and is discarded.", p)
+			t.Errorf("%s: shipped config does not set FailCloseOnServerLoss = true at the TOML top level", p)
 		}
 	}
 }

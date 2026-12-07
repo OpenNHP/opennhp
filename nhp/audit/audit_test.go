@@ -1708,7 +1708,12 @@ func TestAsyncWriterRetriesPendingWithoutNewLogCalls(t *testing.T) {
 	l := NewLedger(nopCloser{fw}, Options{Async: true, QueueSize: 64})
 	defer l.Close()
 
-	if err := l.Log("knock", SeverityInfo, nil); err != nil {
+	// In async mode Log enqueues the entry and then reports the most recent
+	// background failure. The drain goroutine can dequeue this very entry and
+	// hit the injected failure before Log reads that error, so the transient
+	// error is a legitimate return here: the entry is still queued for retry.
+	// Anything else is a real failure.
+	if err := l.Log("knock", SeverityInfo, nil); err != nil && !strings.Contains(err.Error(), "flaky: transient write error") {
 		t.Fatalf("Log: %v", err)
 	}
 

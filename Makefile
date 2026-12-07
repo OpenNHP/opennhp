@@ -196,6 +196,7 @@ agentd:
 	@echo "$(COLOUR_BLUE)[OpenNHP] Building nhp-agent... $(END_COLOUR)"
 	cd endpoints && \
 	go build -trimpath -ldflags ${LD_FLAGS} -v -o ../release/nhp-agent/nhp-agentd ./agent/main/main.go && \
+	mkdir -p ../release/nhp-agent/etc && \
 	cp ./agent/main/etc/*.toml ../release/nhp-agent/etc/ && \
 	cp -rf ./agent/main/etc/certs ../release/nhp-agent/etc/
 
@@ -203,6 +204,7 @@ acd:
 	@echo "$(COLOUR_BLUE)[OpenNHP] Building nhp-ac... $(END_COLOUR)"
 	cd endpoints && \
 	go build -trimpath -ldflags ${LD_FLAGS} -v -o ../release/nhp-ac/nhp-acd ./ac/main/main.go && \
+	mkdir -p ../release/nhp-ac/etc && \
 	cp ./ac/main/etc/*.toml ../release/nhp-ac/etc/
 
 serverd:

@@ -33,7 +33,7 @@ jobs:
         # (#1208) that re-bundles the dist after the v17.6.1 package.json bump
         # (dependabot PR #1207). Revisit when upstream publishes a v5.x.x tag
         # that includes this fix.
-        uses: googleapis/release-please-action@0b6b3fc0186a2f7118bfd88fab9ea481e1839504
+        uses: googleapis/release-please-action@011f3b3af81986071d936946e60ee80d35545e60
         with:
           # No `release-type` input: the action only reads release-please-config.json
           # when that input is absent. With it set, the action runs in "simple" mode

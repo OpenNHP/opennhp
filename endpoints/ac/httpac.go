@@ -2,11 +2,13 @@ package ac
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -52,6 +54,22 @@ func (hs *HttpAC) Start(uac *UdpAC, hc *HttpConfig) error {
 		IP:   net.IPv4(127, 0, 0, 1),
 		Port: port,
 	}
+	var certFilePath, keyFilePath string
+	if hc.EnableTLS {
+		certFilePath = filepath.Join(ExeDirPath, hc.TLSCertFile)
+		keyFilePath = filepath.Join(ExeDirPath, hc.TLSKeyFile)
+		pair, err := tls.LoadX509KeyPair(certFilePath, keyFilePath)
+		if err != nil {
+			return fmt.Errorf("TLS enabled but certificate or key cannot be loaded: %w", err)
+		}
+		leaf, err := x509.ParseCertificate(pair.Certificate[0])
+		if err != nil {
+			return fmt.Errorf("TLS enabled but certificate is invalid: %w", err)
+		}
+		if now := time.Now(); now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
+			return fmt.Errorf("TLS enabled but certificate is outside its validity period")
+		}
+	}
 
 	hs.signals.stop = make(chan struct{})
 
@@ -72,26 +90,20 @@ func (hs *HttpAC) Start(uac *UdpAC, hc *HttpConfig) error {
 
 	// Set before either listener starts: the HTTPS branch returns early, and
 	// Stop does nothing while running is false.
-	hs.running.Store(true)
 	hs.wg.Add(1)
+	hs.running.Store(true)
 	if hc.EnableTLS {
-		certFilePath := filepath.Join(ExeDirPath, hc.TLSCertFile)
-		keyFilePath := filepath.Join(ExeDirPath, hc.TLSKeyFile)
-		_, err1 := os.Stat(certFilePath)
-		_, err2 := os.Stat(keyFilePath)
-		if err1 == nil && err2 == nil {
-			go func() {
-				defer hs.wg.Done()
-				log.Info("Listening https on %s", hs.listenAddr.String())
-				var err = hs.httpServer.ListenAndServeTLS(certFilePath, keyFilePath)
-				if err != nil && err != http.ErrServerClosed {
-					log.Error("https server close error: %v\n", err)
-					//panic(err)
-				}
-			}()
+		go func() {
+			defer hs.wg.Done()
+			log.Info("Listening https on %s", hs.listenAddr.String())
+			var err = hs.httpServer.ListenAndServeTLS(certFilePath, keyFilePath)
+			if err != nil && err != http.ErrServerClosed {
+				log.Error("https server close error: %v\n", err)
+				//panic(err)
+			}
+		}()
 
-			return nil
-		}
+		return nil
 	}
 
 	go func() {

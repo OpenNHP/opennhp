@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"html/template"
 	"io/fs"
@@ -83,6 +85,22 @@ func (hs *HttpServer) Start(us *UdpServer, hc *HttpConfig) error {
 		IP:   netIP,
 		Port: listenPort,
 	}
+	var certFilePath, keyFilePath string
+	if hc.EnableTLS {
+		certFilePath = filepath.Join(ExeDirPath, hc.TLSCertFile)
+		keyFilePath = filepath.Join(ExeDirPath, hc.TLSKeyFile)
+		pair, err := tls.LoadX509KeyPair(certFilePath, keyFilePath)
+		if err != nil {
+			return fmt.Errorf("TLS enabled but certificate or key cannot be loaded: %w", err)
+		}
+		leaf, err := x509.ParseCertificate(pair.Certificate[0])
+		if err != nil {
+			return fmt.Errorf("TLS enabled but certificate is invalid: %w", err)
+		}
+		if now := time.Now(); now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
+			return fmt.Errorf("TLS enabled but certificate is outside its validity period")
+		}
+	}
 
 	hs.signals.stop = make(chan struct{})
 
@@ -150,9 +168,8 @@ func (hs *HttpServer) Start(us *UdpServer, hc *HttpConfig) error {
 	// http.toml files actually ship (EnableTLS = true).
 	//
 	// The flag means "this HttpServer owns a listener goroutine", which is
-	// true from here on in all three paths (TLS, TLS with missing cert files
-	// falling through, plain HTTP). The store also orders the trustedProxies
-	// write above ahead of any cross-goroutine read of it.
+	// true from here on in both paths (TLS and plain HTTP). The store also
+	// orders the trustedProxies write above ahead of any cross-goroutine read.
 	// wg.Add before the flag, not after: Stop observes running, then blocks on
 	// wg.Wait(). Storing the flag first leaves a window where a Stop from the
 	// etcd watcher could sail past a counter this goroutine has not yet
@@ -161,23 +178,17 @@ func (hs *HttpServer) Start(us *UdpServer, hc *HttpConfig) error {
 	hs.running.Store(true)
 
 	if hc.EnableTLS {
-		certFilePath := filepath.Join(ExeDirPath, hc.TLSCertFile)
-		keyFilePath := filepath.Join(ExeDirPath, hc.TLSKeyFile)
-		_, err1 := os.Stat(certFilePath)
-		_, err2 := os.Stat(keyFilePath)
-		if err1 == nil && err2 == nil {
-			go func() {
-				defer hs.wg.Done()
-				log.Info("Listening https on %s", hs.listenAddr.String())
-				var err = hs.httpServer.ListenAndServeTLS(certFilePath, keyFilePath)
-				if err != nil && err != http.ErrServerClosed {
-					log.Error("https server close error: %v", err)
-					hs.listenerFailed(err)
-				}
-			}()
+		go func() {
+			defer hs.wg.Done()
+			log.Info("Listening https on %s", hs.listenAddr.String())
+			var err = hs.httpServer.ListenAndServeTLS(certFilePath, keyFilePath)
+			if err != nil && err != http.ErrServerClosed {
+				log.Error("https server close error: %v", err)
+				hs.listenerFailed(err)
+			}
+		}()
 
-			return nil
-		}
+		return nil
 	}
 
 	go func() {

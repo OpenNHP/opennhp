@@ -59,10 +59,12 @@ type UdpAC struct {
 	// a fresh UDP connection, where per-connection timestamp state is empty.
 	aopReplay *aopReplayCache
 
-	device     *core.Device
-	httpServer *HttpAC
+	device           *core.Device
+	httpServer       *HttpAC
+	httpConfigMu     sync.Mutex // serialize local and remote HTTP config reloads
+	httpConfigClosed bool       // guarded by httpConfigMu; blocks late watcher callbacks on Stop
 	// disabled, running, or failed; independent of UDP liveness.
-	httpListenerState atomic.Value // string
+	httpListenerState atomic.Value // httpListenerHealth
 	wg                sync.WaitGroup
 	running           atomic.Bool
 
@@ -378,8 +380,14 @@ func (ac *UdpAC) Stop() {
 	if ac.etcdConn != nil {
 		ac.etcdConn.Close()
 	}
-	ac.device.Stop()
 	ac.StopConfigWatch()
+	ac.httpConfigMu.Lock()
+	ac.httpConfigClosed = true
+	if ac.httpServer != nil {
+		ac.httpServer.Stop()
+	}
+	ac.httpConfigMu.Unlock()
+	ac.device.Stop()
 	ac.wg.Wait()
 	close(ac.sendMsgCh)
 	close(ac.signals.serverMapUpdated)
@@ -402,9 +410,30 @@ func (a *UdpAC) IsRunning() bool {
 
 func (a *UdpAC) httpListenerStatus() string {
 	if state := a.httpListenerState.Load(); state != nil {
-		return state.(string)
+		return state.(httpListenerHealth).status
 	}
 	return "disabled"
+}
+
+type httpListenerHealth struct {
+	owner  *HttpAC
+	status string
+}
+
+func (a *UdpAC) setHTTPListenerStatus(owner *HttpAC, status string) {
+	a.httpListenerState.Store(httpListenerHealth{owner: owner, status: status})
+}
+
+func (a *UdpAC) markHTTPListenerFailed(owner *HttpAC) bool {
+	value := a.httpListenerState.Load()
+	if value == nil {
+		return false
+	}
+	old := value.(httpListenerHealth)
+	if old.owner == owner && old.status == "running" {
+		return a.httpListenerState.CompareAndSwap(old, httpListenerHealth{owner: owner, status: "failed"})
+	}
+	return false
 }
 
 func (a *UdpAC) newConnection(addr *net.UDPAddr) (conn *UdpConn) {

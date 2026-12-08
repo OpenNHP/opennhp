@@ -38,6 +38,7 @@ type HttpServer struct {
 	httpServer *http.Server
 	ginEngine  *gin.Engine
 	listenAddr *net.TCPAddr
+	listener   net.Listener
 	config     *HttpConfig
 	storage    *storageState
 
@@ -48,8 +49,10 @@ type HttpServer struct {
 	// listener goroutine starts, and read-only afterwards.
 	trustedProxies []string
 
-	wg      sync.WaitGroup
-	running atomic.Bool
+	wg         sync.WaitGroup
+	running    atomic.Bool
+	stopOnce   sync.Once
+	tlsEnabled bool
 
 	// signals
 	signals struct {
@@ -63,6 +66,7 @@ func (hs *HttpServer) Start(us *UdpServer, hc *HttpConfig) error {
 
 	hs.udpServer = us
 	hs.config = hc
+	hs.tlsEnabled = hc.EnableTLS
 
 	ipStr := hc.HttpListenIp
 	var netIP net.IP
@@ -155,6 +159,7 @@ func (hs *HttpServer) Start(us *UdpServer, hc *HttpConfig) error {
 		return fmt.Errorf("HTTP listener bind: %w", err)
 	}
 	hs.listenAddr = listener.Addr().(*net.TCPAddr)
+	hs.listener = listener
 	log.Info("==================================================")
 	log.Info("===  HttpServer (%s) started  ===", hs.id)
 	log.Info("==================================================")
@@ -180,11 +185,12 @@ func (hs *HttpServer) Start(us *UdpServer, hc *HttpConfig) error {
 	// incremented. The order below makes that impossible.
 	hs.wg.Add(1)
 	hs.running.Store(true)
-	us.httpListenerState.Store("running")
+	us.setHTTPListenerStatus(hs, "running")
 
 	if hc.EnableTLS {
 		go func() {
 			defer hs.wg.Done()
+			defer listener.Close() // ServeTLS can fail before Serve takes ownership.
 			log.Info("Listening https on %s", hs.listenAddr.String())
 			var err = hs.httpServer.ServeTLS(listener, "", "")
 			if err != nil && err != http.ErrServerClosed {
@@ -197,6 +203,7 @@ func (hs *HttpServer) Start(us *UdpServer, hc *HttpConfig) error {
 
 	go func() {
 		defer hs.wg.Done()
+		defer listener.Close()
 		log.Info("Listening http on %s", hs.listenAddr.String())
 		var err = hs.httpServer.Serve(listener)
 		if err != nil && err != http.ErrServerClosed {
@@ -212,22 +219,24 @@ func (hs *HttpServer) Start(us *UdpServer, hc *HttpConfig) error {
 // waiting for all goroutines to finish, and logging a message indicating
 // that the HttpServer has been stopped.
 func (hs *HttpServer) Stop() {
-	if !hs.running.Load() {
-		// already stopped, do nothing
-		return
-	}
-
-	hs.running.Store(false)
-	close(hs.signals.stop)
-	ctx, cancel := context.WithTimeout(context.Background(), 5500*time.Millisecond)
-	_ = hs.httpServer.Shutdown(ctx)
-
-	hs.wg.Wait()
-	cancel()
-	cancel = nil
-	log.Info("==================================================")
-	log.Info("===  HttpServer (%s) stopped  ===", hs.id)
-	log.Info("==================================================")
+	hs.stopOnce.Do(func() {
+		hs.running.Store(false)
+		if hs.signals.stop != nil {
+			close(hs.signals.stop)
+		}
+		if hs.httpServer != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5500*time.Millisecond)
+			if err := hs.httpServer.Shutdown(ctx); err != nil {
+				log.Warning("HTTP listener graceful shutdown: %v; closing remaining connections", err)
+				_ = hs.httpServer.Close()
+			}
+			cancel()
+		}
+		if hs.listener != nil {
+			_ = hs.listener.Close()
+		}
+		hs.wg.Wait()
+	})
 }
 
 func (hs *HttpServer) IsRunning() bool {
@@ -248,8 +257,9 @@ func (hs *HttpServer) IsRunning() bool {
 // would race with this store.
 func (hs *HttpServer) listenerFailed(err error) {
 	hs.running.Store(false)
-	hs.udpServer.httpListenerState.Store("failed")
-	log.Critical("HTTP listener failed and is unavailable; UDP remains active. The next http config reload will retry: %v", err)
+	if hs.udpServer.markHTTPListenerFailed(hs) {
+		log.Critical("HTTP listener failed and is unavailable; UDP remains active. The next http config reload will retry: %v", err)
+	}
 }
 
 // applyTrustedProxies pins which network origins nhp-serverd will believe

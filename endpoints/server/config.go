@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/OpenNHP/opennhp/nhp/etcd"
@@ -553,7 +554,7 @@ func (s *UdpServer) loadHttpConfig() error {
 	fileName := filepath.Join(ExeDirPath, "etc", "http.toml")
 	content, err := s.loadConfigFile(fileName)
 	if err != nil {
-		s.httpListenerState.Store("failed")
+		s.setHTTPListenerStatus(nil, "failed")
 		log.Critical("HTTP listener configuration is unavailable; UDP remains active: %v", err)
 		return err
 	}
@@ -567,7 +568,7 @@ func (s *UdpServer) loadHttpConfig() error {
 		// driven by config.toml and is unaffected. The watcher is still
 		// installed below, so repairing the file recovers without a restart.
 		if s.httpServer == nil || !s.httpServer.IsRunning() {
-			s.httpListenerState.Store("failed")
+			s.setHTTPListenerStatus(nil, "failed")
 		}
 		log.Critical("failed to unmarshal http config, the HTTP listener will not start: %v", unmarshalErr)
 	} else if err = s.updateHttpConfig(httpConf); err != nil {
@@ -578,7 +579,13 @@ func (s *UdpServer) loadHttpConfig() error {
 		log.Error("http config was not applied: %v", err)
 	}
 
+	var reloadMu sync.Mutex
 	httpConfigWatch = utils.WatchFile(fileName, func() {
+		// WatchFile uses timer callbacks, which may overlap. Read and apply
+		// in one order so an older HTTP snapshot cannot revive plaintext
+		// after a newer TLS reload has failed closed.
+		reloadMu.Lock()
+		defer reloadMu.Unlock()
 		log.Info("http config: %s has been updated", fileName)
 		newContent, loadErr := s.loadConfigFile(fileName)
 		if loadErr != nil {
@@ -1570,6 +1577,11 @@ func bytesEqualConstantTime(a, b []byte) bool {
 }
 
 func (s *UdpServer) updateHttpConfig(httpConf HttpConfig) (err error) {
+	s.httpConfigMu.Lock()
+	defer s.httpConfigMu.Unlock()
+	if s.httpConfigClosed {
+		return nil
+	}
 	utils.CatchPanicThenRun(func() {
 		err = errLoadConfig
 	})
@@ -1586,6 +1598,15 @@ func (s *UdpServer) updateHttpConfig(httpConf HttpConfig) (err error) {
 		httpConf.IdleTimeoutMs = DefaultHttpServerIdleTimeoutMs
 	}
 
+	// A new TLS requirement takes effect on this reload. Stop the old HTTP
+	// listener first, even if the new certificate or bind will fail.
+	if httpConf.EnableHttp && httpConf.EnableTLS && s.httpServer != nil &&
+		s.httpServer.IsRunning() && !s.httpServer.tlsEnabled {
+		s.httpServer.Stop()
+		s.httpServer = nil
+		s.httpConfig.Store(&httpConf)
+	}
+
 	// update
 	if httpConf.EnableHttp {
 		// The startup refusal in startXdpFilter only sees the http.toml the
@@ -1599,7 +1620,8 @@ func (s *UdpServer) updateHttpConfig(httpConf HttpConfig) (err error) {
 		// re-open tcp/22 to the internet on the strength of an http.toml edit.
 		if reason := xdpBlackHolesHttpListener(&httpConf, ebpflocal.Loaded()); reason != "" {
 			if s.httpServer == nil || !s.httpServer.IsRunning() {
-				s.httpListenerState.Store("failed")
+				s.setHTTPListenerStatus(nil, "failed")
+				s.httpConfig.Store(&httpConf)
 			}
 			log.Critical("refusing to start the HTTP knock listener: %s. The XDP ingress filter is attached and drops inbound TCP other than SSH from RelayIPs, so the listener would be unreachable with nothing to say so. Bind it to 127.0.0.1, or set Enabled = false in etc/xdp.toml and restart nhp-serverd.",
 				reason)
@@ -1609,13 +1631,14 @@ func (s *UdpServer) updateHttpConfig(httpConf HttpConfig) (err error) {
 		if s.httpServer == nil || !s.httpServer.IsRunning() {
 			if s.httpServer != nil {
 				// stop old http server
-				go s.httpServer.Stop()
+				s.httpServer.Stop()
 			}
 			hs := &HttpServer{}
 			s.httpServer = hs
 			err = hs.Start(s, &httpConf)
 			if err != nil {
-				s.httpListenerState.Store("failed")
+				s.setHTTPListenerStatus(nil, "failed")
+				s.httpConfig.Store(&httpConf)
 				log.Critical("configured HTTP listener is unavailable; UDP remains active and plaintext fallback is disabled: %v", err)
 				return err
 			}
@@ -1629,10 +1652,10 @@ func (s *UdpServer) updateHttpConfig(httpConf HttpConfig) (err error) {
 			log.Critical("TrustedProxies changed in the HTTP config but the running listener still enforces the list it started with. The new list takes effect only after the HTTP server restarts: set EnableHttp = false, then back to true. Until then X-Forwarded-For / X-Real-IP are still believed from the previous origins.")
 		}
 	} else {
-		s.httpListenerState.Store("disabled")
+		s.setHTTPListenerStatus(nil, "disabled")
 		// stop http server
-		if s.httpServer != nil && s.httpServer.IsRunning() {
-			go s.httpServer.Stop()
+		if s.httpServer != nil {
+			s.httpServer.Stop()
 			s.httpServer = nil
 		}
 	}

@@ -94,7 +94,7 @@ func TestHealthzEndpoint(t *testing.T) {
 	if !strings.Contains(body, `"http_listener":"disabled"`) {
 		t.Errorf("unconfigured listener status: %s", body)
 	}
-	s.httpListenerState.Store("failed")
+	s.setHTTPListenerStatus(nil, "failed")
 	rec = httptest.NewRecorder()
 	ms.handleHealthz(rec, httptest.NewRequest("GET", "/healthz", nil))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"http_listener":"failed"`) {

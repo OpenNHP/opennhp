@@ -236,7 +236,7 @@ func (a *UdpDevice) UploadFileToNHPServer(filePath string) (string, error) {
 	if serverPeer == nil {
 		return "", fmt.Errorf("no nhp-server configured")
 	}
-	scheme := "https"
+	scheme := ""
 	caFile := ""
 	if a.config != nil {
 		if a.config.StorageUploadScheme != "" {
@@ -244,18 +244,34 @@ func (a *UdpDevice) UploadFileToNHPServer(filePath string) (string, error) {
 		}
 		caFile = a.config.StorageTLSCAFile
 	}
-	if scheme != "https" && scheme != "http" {
+	if scheme != "" && scheme != "https" && scheme != "http" {
 		return "", fmt.Errorf("invalid storage upload scheme %q: use https or http", scheme)
 	}
-	if scheme == "http" && caFile != "" {
+	if scheme != "https" && caFile != "" {
 		return "", fmt.Errorf("StorageTLSCAFile requires HTTPS storage uploads")
+	}
+	// An absent setting retains the old probe-based selection so existing
+	// deployments continue to work. Only explicit HTTPS is downgrade-safe.
+	if scheme == "" {
+		probeURL := fmt.Sprintf("http://%s/", serverPeer.Host())
+		probeResponse, err := http.Get(probeURL) //nolint:gosec // G107: configured server peer
+		if err != nil {
+			return "", err
+		}
+		_ = probeResponse.Body.Close()
+		scheme = "http"
+		if probeResponse.StatusCode == http.StatusBadRequest {
+			scheme = "https"
+		}
 	}
 	httpHost := fmt.Sprintf("%s://%s/", scheme, serverPeer.Host())
 	client := &http.Client{
 		Timeout: 120 * time.Minute,
-		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+	}
+	if a.config != nil && a.config.StorageUploadScheme != "" {
+		client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
-		},
+		}
 	}
 	if caFile != "" {
 		roots, err := x509.SystemCertPool()

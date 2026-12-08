@@ -123,6 +123,9 @@ func (a *UdpDevice) updateBaseConfig(file string) (err error) {
 	if a.config == nil {
 		a.config = &conf
 		a.log.SetLogLevel(conf.LogLevel)
+		if conf.StorageUploadScheme == "" {
+			log.Warning("storage uploads use legacy HTTP probe selection; set StorageUploadScheme to https or http explicitly")
+		}
 		return err
 	}
 

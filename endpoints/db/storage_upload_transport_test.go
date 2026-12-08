@@ -78,6 +78,35 @@ func TestStorageUploadExplicitHTTPWithoutProbe(t *testing.T) {
 	}
 }
 
+func TestStorageUploadUnconfiguredHTTPKeepsLegacySelection(t *testing.T) {
+	handler := &fakeStorageServer{}
+	a, _ := newUploadDevice(t, common.CIPHER_SCHEME_CURVE, handler)
+	a.config.StorageUploadScheme = ""
+	url, err := a.UploadFileToNHPServer(writeUploadFile(t))
+	if err != nil || !handler.checked || handler.probes != 1 || !strings.HasPrefix(url, "http://") {
+		t.Fatalf("legacy HTTP: url=%q, err=%v, probes=%d, uploaded=%t", url, err, handler.probes, handler.checked)
+	}
+}
+
+func TestStorageUploadUnconfiguredBadRequestKeepsLegacyHTTPSSelection(t *testing.T) {
+	probes := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			probes++
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		t.Error("unexpected plaintext upload")
+	}))
+	t.Cleanup(server.Close)
+	a, _ := newUploadDevice(t, common.CIPHER_SCHEME_CURVE, &fakeStorageServer{})
+	useUploadServer(t, a, server.URL)
+	a.config.StorageUploadScheme = ""
+	if _, err := a.UploadFileToNHPServer(writeUploadFile(t)); err == nil || probes != 1 {
+		t.Fatalf("legacy 400 response: err=%v, probes=%d", err, probes)
+	}
+}
+
 func TestStorageUploadHTTPSDoesNotFollowRedirectToHTTP(t *testing.T) {
 	a, _ := newUploadDevice(t, common.CIPHER_SCHEME_CURVE, &fakeStorageServer{})
 	redirectTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

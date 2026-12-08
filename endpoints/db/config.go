@@ -27,6 +27,8 @@ var (
 type Config struct {
 	LogLevel            int
 	PrivateKeyBase64    string
+	StorageUploadScheme string         `json:"storageUploadScheme"`
+	StorageTLSCAFile    string         `json:"storageTLSCAFile"`
 	DefaultCipherScheme int            `json:"defaultCipherScheme"`
 	SymmetricCipherMode string         `json:"symmetricCipherMode"`
 	DbId                string         `json:"dbId"`
@@ -134,6 +136,9 @@ func (a *UdpDevice) updateBaseConfig(file string) (err error) {
 	if a.config.DefaultCipherScheme != conf.DefaultCipherScheme {
 		log.Info("set default cipher scheme to %d", conf.DefaultCipherScheme)
 		a.config.DefaultCipherScheme = conf.DefaultCipherScheme
+	}
+	if a.config.StorageUploadScheme != conf.StorageUploadScheme || a.config.StorageTLSCAFile != conf.StorageTLSCAFile {
+		log.Info("storage upload transport changed; restart nhp-db to apply it")
 	}
 
 	return err

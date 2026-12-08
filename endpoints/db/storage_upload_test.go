@@ -23,15 +23,17 @@ import (
 // the nhp-db signature and body digest the way nhp-server does and answers
 // with the status the test asks for.
 type fakeStorageServer struct {
-	t       *testing.T
+	t       testing.TB
 	server  *core.Device
 	scheme  int
 	status  int // 0: verify and answer 200 or 401
 	checked bool
+	probes  int
 }
 
 func (f *fakeStorageServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/" { // the http/https probe
+		f.probes++
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -69,7 +71,7 @@ func (f *fakeStorageServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // newUploadDevice returns an nhp-db device whose single nhp-server peer is
 // the given HTTP test server, with that server's key of the given scheme.
-func newUploadDevice(t *testing.T, scheme int, handler *fakeStorageServer) (*UdpDevice, string) {
+func newUploadDevice(t testing.TB, scheme int, handler *fakeStorageServer) (*UdpDevice, string) {
 	t.Helper()
 	server := core.NewDevice(core.NHP_SERVER, core.NewECDH(core.ECC_CURVE25519).PrivateKey(), nil)
 	db := core.NewDevice(core.NHP_DB, core.NewECDH(core.ECC_CURVE25519).PrivateKey(), nil)
@@ -88,10 +90,10 @@ func newUploadDevice(t *testing.T, scheme int, handler *fakeStorageServer) (*Udp
 		serverPub = server.PublicKeyExBase64()
 	}
 	peer := &core.UdpPeer{PubKeyBase64: serverPub, Ip: host, Port: port}
-	return &UdpDevice{device: db, serverPeerMap: map[string]*core.UdpPeer{serverPub: peer}}, ts.URL + "/"
+	return &UdpDevice{device: db, config: &Config{StorageUploadScheme: "http"}, serverPeerMap: map[string]*core.UdpPeer{serverPub: peer}}, ts.URL + "/"
 }
 
-func writeUploadFile(t *testing.T) string {
+func writeUploadFile(t testing.TB) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "data.ztdo")
 	if err := os.WriteFile(path, []byte("ztdo bytes"), 0o600); err != nil {

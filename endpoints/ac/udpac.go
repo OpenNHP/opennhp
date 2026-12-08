@@ -359,7 +359,9 @@ func (a *UdpAC) loadInitialConfig() error {
 		return nil
 	}
 	// load http config and turn on http server if needed
-	_ = a.loadHttpConfig()
+	if configErr := a.loadHttpConfig(); errors.Is(configErr, errTLSCertificate) {
+		return configErr
+	}
 
 	if err := a.loadPeers(); err != nil {
 		return fmt.Errorf("server peer config invalid on initial load: %w", err)

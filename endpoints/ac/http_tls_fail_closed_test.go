@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -13,8 +15,58 @@ import (
 	"testing"
 	"time"
 
+	"github.com/OpenNHP/opennhp/endpoints/ac/ebpf"
+	"github.com/OpenNHP/opennhp/nhp/core"
 	"github.com/OpenNHP/opennhp/nhp/log"
 )
+
+func TestUdpACStartupRefusesMissingTLSCertificate(t *testing.T) {
+	dir := t.TempDir()
+	etc := filepath.Join(dir, "etc")
+	if err := os.Mkdir(etc, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	key := core.NewECDH(core.ECC_CURVE25519).PrivateKeyBase64()
+	for name, value := range map[string]string{
+		"config.toml": fmt.Sprintf("PrivateKeyBase64 = %q\nACId = \"ac-1\"\nFilterMode = 1\n", key),
+		"http.toml":   "EnableHttp = true\nEnableTLS = true\nTLSCertFile = \"cert.pem\"\nTLSKeyFile = \"key.pem\"\n",
+	} {
+		if err := os.WriteFile(filepath.Join(etc, name), []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := ExeDirPath
+	t.Cleanup(func() { ExeDirPath = old })
+	origLoad, origCleanup := ebpfEngineLoad, cleanupBPFFiles
+	ebpfEngineLoad = func(string, int, string, ebpf.LoadOptions) error { return nil }
+	cleanupBPFFiles = func() {}
+	t.Cleanup(func() { ebpfEngineLoad, cleanupBPFFiles = origLoad, origCleanup })
+	a := &UdpAC{}
+	err := a.Start(dir, 0)
+	if a.log != nil {
+		t.Cleanup(a.log.Close)
+	}
+	if !errors.Is(err, errTLSCertificate) {
+		if err == nil {
+			a.Stop()
+		}
+		t.Fatalf("UdpAC.Start error = %v, want TLS certificate failure", err)
+	}
+}
+
+func TestInitialRemoteACConfigRefusesMissingTLSCertificate(t *testing.T) {
+	dir := t.TempDir()
+	old := ExeDirPath
+	ExeDirPath = dir
+	t.Cleanup(func() { ExeDirPath = old })
+	logger := log.NewLogger("test", 0, dir, "ac")
+	t.Cleanup(logger.Close)
+	a := &UdpAC{log: logger}
+	config := []byte("[HttpConfig]\nEnableHttp = true\nEnableTLS = true\nTLSCertFile = \"cert.pem\"\nTLSKeyFile = \"key.pem\"\n")
+	if err := a.updateEtcdConfig(config, false); !errors.Is(err, errTLSCertificate) {
+		t.Fatalf("initial remote HTTP config error = %v, want TLS certificate failure", err)
+	}
+}
 
 func TestHttpACTLSCertificateFailureDoesNotStartHTTP(t *testing.T) {
 	for _, tc := range []struct {

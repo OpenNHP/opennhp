@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"html/template"
 	"io/fs"
@@ -29,6 +30,8 @@ import (
 	"github.com/OpenNHP/opennhp/nhp/plugins"
 	"github.com/OpenNHP/opennhp/nhp/version"
 )
+
+var errTLSCertificate = errors.New("TLS enabled but certificate configuration is unusable")
 
 type HttpServer struct {
 	id         string
@@ -91,14 +94,14 @@ func (hs *HttpServer) Start(us *UdpServer, hc *HttpConfig) error {
 		keyFilePath = filepath.Join(ExeDirPath, hc.TLSKeyFile)
 		pair, err := tls.LoadX509KeyPair(certFilePath, keyFilePath)
 		if err != nil {
-			return fmt.Errorf("TLS enabled but certificate or key cannot be loaded: %w", err)
+			return fmt.Errorf("%w: %w", errTLSCertificate, err)
 		}
 		leaf, err := x509.ParseCertificate(pair.Certificate[0])
 		if err != nil {
-			return fmt.Errorf("TLS enabled but certificate is invalid: %w", err)
+			return fmt.Errorf("%w: %w", errTLSCertificate, err)
 		}
 		if now := time.Now(); now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
-			return fmt.Errorf("TLS enabled but certificate is outside its validity period")
+			return fmt.Errorf("%w: certificate is outside its validity period", errTLSCertificate)
 		}
 	}
 

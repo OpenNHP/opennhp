@@ -286,15 +286,19 @@ func (a *UdpAC) loadHttpConfig() error {
 		log.Error("failed to unmarshal http config: %v", unmarshalErr)
 	}
 	if updateErr := a.updateHttpConfig(httpConf); updateErr != nil {
-		// ignore error
-		_ = updateErr
+		log.Error("http config was not applied: %v", updateErr)
+		if errors.Is(updateErr, errTLSCertificate) {
+			return updateErr
+		}
 	}
 
 	httpConfigWatch = utils.WatchFile(fileName, func() {
 		log.Info("http config: %s has been updated", fileName)
 		if content, err = a.loadConfigFile(fileName); err == nil {
 			if err = toml.Unmarshal(content, &httpConf); err == nil {
-				_ = a.updateHttpConfig(httpConf)
+				if updateErr := a.updateHttpConfig(httpConf); updateErr != nil {
+					log.Error("http config was not applied on reload: %v", updateErr)
+				}
 			}
 		}
 	})
@@ -618,7 +622,12 @@ func (a *UdpAC) updateEtcdConfig(content []byte, baseLoad bool) (err error) {
 		_ = a.updateBaseConfig(acEtcdConfig.BaseConfig)
 	}
 
-	_ = a.updateHttpConfig(acEtcdConfig.HttpConfig)
+	if httpErr := a.updateHttpConfig(acEtcdConfig.HttpConfig); httpErr != nil {
+		log.Error("remote HTTP config was not applied: %v", httpErr)
+		if !baseLoad && errors.Is(httpErr, errTLSCertificate) {
+			return httpErr
+		}
+	}
 	expanded, expandErr := normalizeAndExpand(acEtcdConfig.Servers)
 	if expandErr != nil {
 		// baseLoad==false is the initial load (loadRemoteConfig); ==true is

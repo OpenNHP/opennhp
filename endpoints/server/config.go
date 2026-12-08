@@ -572,6 +572,9 @@ func (s *UdpServer) loadHttpConfig() error {
 		// black-hole). Carry on without the HTTP surface rather than failing
 		// the daemon.
 		log.Error("http config was not applied: %v", err)
+		if errors.Is(err, errTLSCertificate) {
+			return err
+		}
 	}
 
 	httpConfigWatch = utils.WatchFile(fileName, func() {
@@ -596,7 +599,9 @@ func (s *UdpServer) loadHttpConfig() error {
 			log.Error("failed to unmarshal http config on reload, keeping the running config: %v", unmarshalErr)
 			return
 		}
-		_ = s.updateHttpConfig(newConf)
+		if updateErr := s.updateHttpConfig(newConf); updateErr != nil {
+			log.Error("http config was not applied on reload: %v", updateErr)
+		}
 	})
 	return nil
 }
@@ -1350,7 +1355,12 @@ func (s *UdpServer) updateEtcdConfig(content []byte, baseLoad bool) (err error) 
 	if baseLoad {
 		_ = s.updateBaseConfig(serverEtcdConfig.BaseConfig)
 	}
-	_ = s.updateHttpConfig(serverEtcdConfig.HttpConfig)
+	if httpErr := s.updateHttpConfig(serverEtcdConfig.HttpConfig); httpErr != nil {
+		log.Error("remote HTTP config was not applied: %v", httpErr)
+		if !baseLoad && errors.Is(httpErr, errTLSCertificate) {
+			return httpErr
+		}
+	}
 	_ = s.updateACPeers(serverEtcdConfig.ACs)
 	_ = s.updateAgentPeers(serverEtcdConfig.Agents)
 	_ = s.updateDePeers(serverEtcdConfig.DBs)

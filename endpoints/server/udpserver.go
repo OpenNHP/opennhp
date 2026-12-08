@@ -622,13 +622,17 @@ func (s *UdpServer) Start(dirPath string, logLevel int) (err error) {
 	s.relayPeerMap = make(map[string]*core.UdpPeer)
 	if s.etcdConn != nil {
 		// load nhp server
-		_ = s.loadRemoteConfig()
+		if configErr := s.loadRemoteConfig(); errors.Is(configErr, errTLSCertificate) {
+			return configErr
+		}
 	} else {
 		// load peers
 		_ = s.loadPeers()
 
 		// load http config and turn on http server if needed
-		_ = s.loadHttpConfig()
+		if configErr := s.loadHttpConfig(); errors.Is(configErr, errTLSCertificate) {
+			return configErr
+		}
 
 		// load ip associated addresses
 		_ = s.loadSourceIps()

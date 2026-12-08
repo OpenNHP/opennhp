@@ -273,8 +273,10 @@ For high-availability deployments, consider:
    file updates what the daemon reads, but it does not restart a listener
    that is already running, so the live engine keeps the list it started
    with — a removed proxy keeps being trusted until then. Cycle
-   `EnableHttp = false`, then back to `true`, the same way the other fields in
-   `http.toml` are applied. The daemon logs a `[Critical]` line when it sees
+   `EnableHttp = false`, then back to `true`, as with other ordinary listener
+   fields. An HTTP-to-HTTPS change is the security exception: it stops
+   accepting HTTP and starts HTTPS only if the certificate and bind work. The
+   daemon logs a `[Critical]` line when it sees
    the two disagree, so the gap is visible rather than silent.
 
 ### 4.3 Deployment Checklist

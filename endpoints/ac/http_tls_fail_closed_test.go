@@ -4,11 +4,12 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,7 +21,7 @@ import (
 	"github.com/OpenNHP/opennhp/nhp/log"
 )
 
-func TestUdpACStartupRefusesMissingTLSCertificate(t *testing.T) {
+func TestUdpACStartupKeepsXDPAndUDPRunningWithoutTLSCertificate(t *testing.T) {
 	dir := t.TempDir()
 	etc := filepath.Join(dir, "etc")
 	if err := os.Mkdir(etc, 0o700); err != nil {
@@ -30,6 +31,7 @@ func TestUdpACStartupRefusesMissingTLSCertificate(t *testing.T) {
 	for name, value := range map[string]string{
 		"config.toml": fmt.Sprintf("PrivateKeyBase64 = %q\nACId = \"ac-1\"\nFilterMode = 1\n", key),
 		"http.toml":   "EnableHttp = true\nEnableTLS = true\nTLSCertFile = \"cert.pem\"\nTLSKeyFile = \"key.pem\"\n",
+		"server.toml": "[[Servers]]\nPubKeyBase64 = \"WqJxe+Z4+wLen3VRgZx6YnbjvJFmptz99zkONCt/7gc=\"\nIp = \"127.0.0.1\"\nPort = 62206\n",
 	} {
 		if err := os.WriteFile(filepath.Join(etc, name), []byte(value), 0o600); err != nil {
 			t.Fatal(err)
@@ -39,32 +41,41 @@ func TestUdpACStartupRefusesMissingTLSCertificate(t *testing.T) {
 	t.Cleanup(func() { ExeDirPath = old })
 	origLoad, origCleanup := ebpfEngineLoad, cleanupBPFFiles
 	ebpfEngineLoad = func(string, int, string, ebpf.LoadOptions) error { return nil }
-	cleanupBPFFiles = func() {}
+	cleaned := false
+	cleanupBPFFiles = func() { cleaned = true }
 	t.Cleanup(func() { ebpfEngineLoad, cleanupBPFFiles = origLoad, origCleanup })
 	a := &UdpAC{}
 	err := a.Start(dir, 0)
 	if a.log != nil {
 		t.Cleanup(a.log.Close)
 	}
-	if !errors.Is(err, errTLSCertificate) {
-		if err == nil {
-			a.Stop()
-		}
-		t.Fatalf("UdpAC.Start error = %v, want TLS certificate failure", err)
+	if err != nil {
+		t.Fatalf("UdpAC.Start error = %v, want AC to remain available", err)
+	}
+	defer a.Stop()
+	if cleaned || !a.IsRunning() || a.httpListenerStatus() != "failed" || a.httpServer.IsRunning() {
+		t.Fatalf("XDP cleaned=%t, UDP running=%t, HTTP state=%s, HTTP running=%t", cleaned, a.IsRunning(), a.httpListenerStatus(), a.httpServer.IsRunning())
 	}
 }
 
-func TestInitialRemoteACConfigRefusesMissingTLSCertificate(t *testing.T) {
+func TestInitialRemoteACConfigKeepsUDPActionsAvailableWithoutTLSCertificate(t *testing.T) {
 	dir := t.TempDir()
 	old := ExeDirPath
 	ExeDirPath = dir
 	t.Cleanup(func() { ExeDirPath = old })
 	logger := log.NewLogger("test", 0, dir, "ac")
 	t.Cleanup(logger.Close)
-	a := &UdpAC{log: logger}
-	config := []byte("[HttpConfig]\nEnableHttp = true\nEnableTLS = true\nTLSCertFile = \"cert.pem\"\nTLSKeyFile = \"key.pem\"\n")
-	if err := a.updateEtcdConfig(config, false); !errors.Is(err, errTLSCertificate) {
-		t.Fatalf("initial remote HTTP config error = %v, want TLS certificate failure", err)
+	a := &UdpAC{
+		log:    logger,
+		config: &Config{},
+		device: core.NewDevice(core.NHP_AC, core.NewECDH(core.ECC_CURVE25519).PrivateKey(), nil),
+	}
+	config := []byte("[HttpConfig]\nEnableHttp = true\nEnableTLS = true\nTLSCertFile = \"cert.pem\"\nTLSKeyFile = \"key.pem\"\n[[Servers]]\nPubKeyBase64 = \"WqJxe+Z4+wLen3VRgZx6YnbjvJFmptz99zkONCt/7gc=\"\nIp = \"127.0.0.1\"\nPort = 62206\n")
+	if err := a.updateEtcdConfig(config, false); err != nil {
+		t.Fatalf("initial remote config error = %v", err)
+	}
+	if got := a.httpListenerStatus(); got != "failed" {
+		t.Fatalf("HTTP state = %s, want failed", got)
 	}
 }
 
@@ -73,12 +84,10 @@ func TestHttpACTLSCertificateFailureDoesNotStartHTTP(t *testing.T) {
 		name       string
 		malformed  bool
 		unreadable bool
-		expired    bool
 	}{
 		{name: "missing pair"},
 		{name: "malformed pair", malformed: true},
 		{name: "unreadable pair", unreadable: true},
-		{name: "expired pair", expired: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -97,9 +106,6 @@ func TestHttpACTLSCertificateFailureDoesNotStartHTTP(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if tc.expired {
-				writeExpiredACPair(t, dir)
-			}
 			logger := log.NewLogger("test", 0, dir, "ac")
 			t.Cleanup(logger.Close)
 			hs := &HttpAC{}
@@ -115,6 +121,71 @@ func TestHttpACTLSCertificateFailureDoesNotStartHTTP(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHttpACExpiredCertificateStillStartsTLS(t *testing.T) {
+	dir := t.TempDir()
+	old := ExeDirPath
+	ExeDirPath = dir
+	t.Cleanup(func() { ExeDirPath = old })
+	writeExpiredACPair(t, dir)
+	logger := log.NewLogger("test", 0, dir, "ac")
+	t.Cleanup(logger.Close)
+	uac := &UdpAC{log: logger}
+	hs := &HttpAC{}
+	if err := hs.Start(uac, &HttpConfig{EnableTLS: true, TLSCertFile: "cert.pem", TLSKeyFile: "key.pem"}); err != nil {
+		t.Fatal(err)
+	}
+	hs.Stop()
+}
+
+func TestHttpACUsesLoadedCertificateAfterFilesAreRemoved(t *testing.T) {
+	dir := t.TempDir()
+	cert, key := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	writeSelfSignedCert(t, cert, key)
+	old := ExeDirPath
+	ExeDirPath = dir
+	t.Cleanup(func() { ExeDirPath = old })
+	logger := log.NewLogger("test", 0, dir, "ac")
+	t.Cleanup(logger.Close)
+	uac := &UdpAC{log: logger}
+	hs := &HttpAC{}
+	if err := hs.Start(uac, &HttpConfig{EnableTLS: true, TLSCertFile: "cert.pem", TLSKeyFile: "key.pem"}); err != nil {
+		t.Fatal(err)
+	}
+	defer hs.Stop()
+	for _, name := range []string{cert, key} {
+		if err := os.Remove(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", hs.listenAddr.String(), &tls.Config{InsecureSkipVerify: true}) //nolint:gosec // test confirms the loaded certificate is served
+	if err != nil {
+		t.Fatalf("TLS handshake after certificate files were removed: %v", err)
+	}
+	conn.Close()
+}
+
+func TestACHTTPListenerStateRecoversWithoutRestartingAC(t *testing.T) {
+	dir := t.TempDir()
+	old := ExeDirPath
+	ExeDirPath = dir
+	t.Cleanup(func() { ExeDirPath = old })
+	logger := log.NewLogger("test", 0, dir, "ac")
+	t.Cleanup(logger.Close)
+	a := &UdpAC{log: logger}
+	conf := HttpConfig{EnableHttp: true, EnableTLS: true, HttpListenPort: freeTCPPort(t), TLSCertFile: "cert.pem", TLSKeyFile: "key.pem"}
+	if err := a.updateHttpConfig(conf); err == nil || a.httpListenerStatus() != "failed" {
+		t.Fatalf("missing certificate: err=%v, state=%s", err, a.httpListenerStatus())
+	}
+	if err := a.updateHttpConfig(HttpConfig{EnableHttp: false}); err != nil || a.httpListenerStatus() != "disabled" {
+		t.Fatalf("disabled listener: err=%v, state=%s", err, a.httpListenerStatus())
+	}
+	writeSelfSignedCert(t, filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem"))
+	if err := a.updateHttpConfig(conf); err != nil || a.httpListenerStatus() != "running" {
+		t.Fatalf("restarted listener: err=%v, state=%s", err, a.httpListenerStatus())
+	}
+	a.httpServer.Stop()
 }
 
 func writeExpiredACPair(t *testing.T, dir string) {

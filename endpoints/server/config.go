@@ -553,7 +553,8 @@ func (s *UdpServer) loadHttpConfig() error {
 	fileName := filepath.Join(ExeDirPath, "etc", "http.toml")
 	content, err := s.loadConfigFile(fileName)
 	if err != nil {
-		log.Error("load http config err: %v", err)
+		s.httpListenerState.Store("failed")
+		log.Critical("HTTP listener configuration is unavailable; UDP remains active: %v", err)
 		return err
 	}
 	var httpConf HttpConfig
@@ -565,16 +566,16 @@ func (s *UdpServer) loadHttpConfig() error {
 		// the file is fixed is the lesser outcome; the UDP knock service is
 		// driven by config.toml and is unaffected. The watcher is still
 		// installed below, so repairing the file recovers without a restart.
-		log.Error("failed to unmarshal http config, the HTTP server will not start: %v", unmarshalErr)
+		if s.httpServer == nil || !s.httpServer.IsRunning() {
+			s.httpListenerState.Store("failed")
+		}
+		log.Critical("failed to unmarshal http config, the HTTP listener will not start: %v", unmarshalErr)
 	} else if err = s.updateHttpConfig(httpConf); err != nil {
 		// updateHttpConfig has already logged why (a TrustedProxies list that
 		// does not parse, or a listener the attached XDP filter would
 		// black-hole). Carry on without the HTTP surface rather than failing
 		// the daemon.
 		log.Error("http config was not applied: %v", err)
-		if errors.Is(err, errTLSCertificate) {
-			return err
-		}
 	}
 
 	httpConfigWatch = utils.WatchFile(fileName, func() {
@@ -1357,9 +1358,6 @@ func (s *UdpServer) updateEtcdConfig(content []byte, baseLoad bool) (err error) 
 	}
 	if httpErr := s.updateHttpConfig(serverEtcdConfig.HttpConfig); httpErr != nil {
 		log.Error("remote HTTP config was not applied: %v", httpErr)
-		if !baseLoad && errors.Is(httpErr, errTLSCertificate) {
-			return httpErr
-		}
 	}
 	_ = s.updateACPeers(serverEtcdConfig.ACs)
 	_ = s.updateAgentPeers(serverEtcdConfig.Agents)
@@ -1600,6 +1598,9 @@ func (s *UdpServer) updateHttpConfig(httpConf HttpConfig) (err error) {
 		// behind. Detaching the filter instead is not on the table: it would
 		// re-open tcp/22 to the internet on the strength of an http.toml edit.
 		if reason := xdpBlackHolesHttpListener(&httpConf, ebpflocal.Loaded()); reason != "" {
+			if s.httpServer == nil || !s.httpServer.IsRunning() {
+				s.httpListenerState.Store("failed")
+			}
 			log.Critical("refusing to start the HTTP knock listener: %s. The XDP ingress filter is attached and drops inbound TCP other than SSH from RelayIPs, so the listener would be unreachable with nothing to say so. Bind it to 127.0.0.1, or set Enabled = false in etc/xdp.toml and restart nhp-serverd.",
 				reason)
 			return fmt.Errorf("http listener conflicts with the attached XDP ingress filter: %s", reason)
@@ -1614,6 +1615,8 @@ func (s *UdpServer) updateHttpConfig(httpConf HttpConfig) (err error) {
 			s.httpServer = hs
 			err = hs.Start(s, &httpConf)
 			if err != nil {
+				s.httpListenerState.Store("failed")
+				log.Critical("configured HTTP listener is unavailable; UDP remains active and plaintext fallback is disabled: %v", err)
 				return err
 			}
 		} else if s.httpServer.trustedProxiesPending(httpConf.TrustedProxies) {
@@ -1626,6 +1629,7 @@ func (s *UdpServer) updateHttpConfig(httpConf HttpConfig) (err error) {
 			log.Critical("TrustedProxies changed in the HTTP config but the running listener still enforces the list it started with. The new list takes effect only after the HTTP server restarts: set EnableHttp = false, then back to true. Until then X-Forwarded-For / X-Real-IP are still believed from the previous origins.")
 		}
 	} else {
+		s.httpListenerState.Store("disabled")
 		// stop http server
 		if s.httpServer != nil && s.httpServer.IsRunning() {
 			go s.httpServer.Stop()

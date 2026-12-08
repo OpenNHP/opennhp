@@ -4,9 +4,9 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -21,7 +21,7 @@ import (
 	"github.com/OpenNHP/opennhp/nhp/plugins"
 )
 
-func TestUdpServerStartupRefusesMissingTLSCertificate(t *testing.T) {
+func TestUdpServerStartupKeepsUDPRunningWithoutTLSCertificate(t *testing.T) {
 	dir := t.TempDir()
 	etc := filepath.Join(dir, "etc")
 	if err := os.Mkdir(etc, 0o700); err != nil {
@@ -43,15 +43,16 @@ func TestUdpServerStartupRefusesMissingTLSCertificate(t *testing.T) {
 	if s.log != nil {
 		t.Cleanup(s.log.Close)
 	}
-	if !errors.Is(err, errTLSCertificate) {
-		if err == nil {
-			s.Stop()
-		}
-		t.Fatalf("UdpServer.Start error = %v, want TLS certificate failure", err)
+	if err != nil {
+		t.Fatalf("UdpServer.Start error = %v, want UDP to remain available", err)
+	}
+	defer s.Stop()
+	if !s.IsRunning() || s.httpListenerStatus() != "failed" || s.httpServer.IsRunning() {
+		t.Fatalf("UDP running=%t, HTTP state=%s, HTTP running=%t", s.IsRunning(), s.httpListenerStatus(), s.httpServer.IsRunning())
 	}
 }
 
-func TestInitialRemoteServerConfigRefusesMissingTLSCertificate(t *testing.T) {
+func TestInitialRemoteServerConfigKeepsUDPActionsAvailableWithoutTLSCertificate(t *testing.T) {
 	dir := t.TempDir()
 	old := ExeDirPath
 	ExeDirPath = dir
@@ -60,8 +61,11 @@ func TestInitialRemoteServerConfigRefusesMissingTLSCertificate(t *testing.T) {
 	t.Cleanup(logger.Close)
 	s := &UdpServer{listenAddr: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 62206}, log: logger}
 	config := []byte("[HttpConfig]\nEnableHttp = true\nEnableTLS = true\nTLSCertFile = \"cert.pem\"\nTLSKeyFile = \"key.pem\"\n")
-	if err := s.updateEtcdConfig(config, false); !errors.Is(err, errTLSCertificate) {
-		t.Fatalf("initial remote HTTP config error = %v, want TLS certificate failure", err)
+	if err := s.updateEtcdConfig(config, false); err != nil {
+		t.Fatalf("initial remote config error = %v", err)
+	}
+	if got := s.httpListenerStatus(); got != "failed" {
+		t.Fatalf("HTTP state = %s, want failed", got)
 	}
 }
 
@@ -70,12 +74,10 @@ func TestHttpServerTLSCertificateFailureDoesNotStartHTTP(t *testing.T) {
 		name       string
 		malformed  bool
 		unreadable bool
-		expired    bool
 	}{
 		{name: "missing pair"},
 		{name: "malformed pair", malformed: true},
 		{name: "unreadable pair", unreadable: true},
-		{name: "expired pair", expired: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -94,9 +96,6 @@ func TestHttpServerTLSCertificateFailureDoesNotStartHTTP(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if tc.expired {
-				writeExpiredHTTPPair(t, dir)
-			}
 			logger := log.NewLogger("test", 0, dir, "server")
 			t.Cleanup(logger.Close)
 			us := &UdpServer{listenAddr: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 62206}, log: logger}
@@ -113,6 +112,48 @@ func TestHttpServerTLSCertificateFailureDoesNotStartHTTP(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHttpServerExpiredCertificateStillStartsTLS(t *testing.T) {
+	dir := t.TempDir()
+	old := ExeDirPath
+	ExeDirPath = dir
+	t.Cleanup(func() { ExeDirPath = old })
+	writeExpiredHTTPPair(t, dir)
+	logger := log.NewLogger("test", 0, dir, "server")
+	t.Cleanup(logger.Close)
+	us := &UdpServer{listenAddr: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 62206}, log: logger}
+	hs := &HttpServer{}
+	if err := hs.Start(us, &HttpConfig{EnableTLS: true, HttpListenIp: "127.0.0.1", TLSCertFile: "cert.pem", TLSKeyFile: "key.pem"}); err != nil {
+		t.Fatal(err)
+	}
+	hs.Stop()
+}
+
+func TestHttpServerUsesLoadedCertificateAfterFilesAreRemoved(t *testing.T) {
+	dir := t.TempDir()
+	cert, key := writeSelfSignedTLSPair(t, dir)
+	old := ExeDirPath
+	ExeDirPath = dir
+	t.Cleanup(func() { ExeDirPath = old })
+	logger := log.NewLogger("test", 0, dir, "server")
+	t.Cleanup(logger.Close)
+	us := &UdpServer{listenAddr: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}, log: logger}
+	hs := &HttpServer{}
+	if err := hs.Start(us, &HttpConfig{EnableTLS: true, HttpListenIp: "127.0.0.1", TLSCertFile: cert, TLSKeyFile: key}); err != nil {
+		t.Fatal(err)
+	}
+	defer hs.Stop()
+	for _, name := range []string{cert, key} {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", hs.listenAddr.String(), &tls.Config{InsecureSkipVerify: true}) //nolint:gosec // test confirms the loaded certificate is served
+	if err != nil {
+		t.Fatalf("TLS handshake after certificate files were removed: %v", err)
+	}
+	conn.Close()
 }
 
 func writeExpiredHTTPPair(t *testing.T, dir string) {

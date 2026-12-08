@@ -3,7 +3,6 @@ package ac
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -42,9 +41,6 @@ type HttpAC struct {
 // Note HttpServer must be started after starting UdpAC, when log and config have been setup
 func (hs *HttpAC) Start(uac *UdpAC, hc *HttpConfig) error {
 	hs.id = time.Now().Format("2006-01-02 15:04:05")
-	log.Info("==================================================")
-	log.Info("===  HttpServer (%s) started  ===", hs.id)
-	log.Info("==================================================")
 
 	hs.ua = uac
 
@@ -57,20 +53,14 @@ func (hs *HttpAC) Start(uac *UdpAC, hc *HttpConfig) error {
 		IP:   net.IPv4(127, 0, 0, 1),
 		Port: port,
 	}
-	var certFilePath, keyFilePath string
+	var pair tls.Certificate
 	if hc.EnableTLS {
-		certFilePath = filepath.Join(ExeDirPath, hc.TLSCertFile)
-		keyFilePath = filepath.Join(ExeDirPath, hc.TLSKeyFile)
-		pair, err := tls.LoadX509KeyPair(certFilePath, keyFilePath)
+		certFilePath := filepath.Join(ExeDirPath, hc.TLSCertFile)
+		keyFilePath := filepath.Join(ExeDirPath, hc.TLSKeyFile)
+		var err error
+		pair, err = tls.LoadX509KeyPair(certFilePath, keyFilePath)
 		if err != nil {
 			return fmt.Errorf("%w: %w", errTLSCertificate, err)
-		}
-		leaf, err := x509.ParseCertificate(pair.Certificate[0])
-		if err != nil {
-			return fmt.Errorf("%w: %w", errTLSCertificate, err)
-		}
-		if now := time.Now(); now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
-			return fmt.Errorf("%w: certificate is outside its validity period", errTLSCertificate)
 		}
 	}
 
@@ -90,19 +80,30 @@ func (hs *HttpAC) Start(uac *UdpAC, hc *HttpConfig) error {
 		WriteTimeout: 4000 * time.Millisecond,
 		IdleTimeout:  5000 * time.Millisecond,
 	}
+	if hc.EnableTLS {
+		hs.httpServer.TLSConfig = &tls.Config{Certificates: []tls.Certificate{pair}}
+	}
+	listener, err := net.Listen("tcp", hs.httpServer.Addr)
+	if err != nil {
+		return fmt.Errorf("AC HTTP listener bind: %w", err)
+	}
+	hs.listenAddr = listener.Addr().(*net.TCPAddr)
+	log.Info("==================================================")
+	log.Info("===  HttpServer (%s) started  ===", hs.id)
+	log.Info("==================================================")
 
 	// Set before either listener starts: the HTTPS branch returns early, and
 	// Stop does nothing while running is false.
 	hs.wg.Add(1)
 	hs.running.Store(true)
+	uac.httpListenerState.Store("running")
 	if hc.EnableTLS {
 		go func() {
 			defer hs.wg.Done()
 			log.Info("Listening https on %s", hs.listenAddr.String())
-			var err = hs.httpServer.ListenAndServeTLS(certFilePath, keyFilePath)
+			var err = hs.httpServer.ServeTLS(listener, "", "")
 			if err != nil && err != http.ErrServerClosed {
-				log.Error("https server close error: %v\n", err)
-				//panic(err)
+				hs.listenerFailed(err)
 			}
 		}()
 
@@ -112,10 +113,9 @@ func (hs *HttpAC) Start(uac *UdpAC, hc *HttpConfig) error {
 	go func() {
 		defer hs.wg.Done()
 		log.Info("Listening http on %s", hs.listenAddr.String())
-		var err = hs.httpServer.ListenAndServe()
+		var err = hs.httpServer.Serve(listener)
 		if err != nil && err != http.ErrServerClosed {
-			log.Error("http server close error: %v\n", err)
-			//panic(err)
+			hs.listenerFailed(err)
 		}
 	}()
 
@@ -147,6 +147,12 @@ func (hs *HttpAC) Stop() {
 
 func (hs *HttpAC) IsRunning() bool {
 	return hs.running.Load()
+}
+
+func (hs *HttpAC) listenerFailed(err error) {
+	hs.running.Store(false)
+	hs.ua.httpListenerState.Store("failed")
+	log.Critical("AC HTTP listener failed and is unavailable; UDP and network protection remain active. The next http config reload will retry: %v", err)
 }
 
 // init gin engine. Must be called at initialization

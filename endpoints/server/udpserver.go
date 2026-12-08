@@ -57,8 +57,10 @@ type UdpServer struct {
 
 	device     *core.Device
 	httpServer *HttpServer
-	wg         sync.WaitGroup
-	running    atomic.Bool
+	// disabled, running, or failed; independent of UDP liveness.
+	httpListenerState atomic.Value // string
+	wg                sync.WaitGroup
+	running           atomic.Bool
 	// healthy gates /healthz: set true just before the metrics endpoint
 	// starts (so a probe in the startup window is not told "stopping") and
 	// false at the top of Stop.
@@ -622,17 +624,13 @@ func (s *UdpServer) Start(dirPath string, logLevel int) (err error) {
 	s.relayPeerMap = make(map[string]*core.UdpPeer)
 	if s.etcdConn != nil {
 		// load nhp server
-		if configErr := s.loadRemoteConfig(); errors.Is(configErr, errTLSCertificate) {
-			return configErr
-		}
+		_ = s.loadRemoteConfig()
 	} else {
 		// load peers
 		_ = s.loadPeers()
 
 		// load http config and turn on http server if needed
-		if configErr := s.loadHttpConfig(); errors.Is(configErr, errTLSCertificate) {
-			return configErr
-		}
+		_ = s.loadHttpConfig()
 
 		// load ip associated addresses
 		_ = s.loadSourceIps()
@@ -854,6 +852,18 @@ func (s *UdpServer) GetHttpTLSStatus() string {
 
 func (s *UdpServer) IsRunning() bool {
 	return s.running.Load()
+}
+
+func (s *UdpServer) httpListenerStatus() string {
+	if state := s.httpListenerState.Load(); state != nil {
+		return state.(string)
+	}
+	return "disabled"
+}
+
+// GetHTTPListenerStatus reports the listener independently of UDP liveness.
+func (s *UdpServer) GetHTTPListenerStatus() string {
+	return s.httpListenerStatus()
 }
 
 func (s *UdpServer) SendPacket(pkt *core.Packet, conn *UdpConn) (n int, err error) {

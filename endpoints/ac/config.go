@@ -278,28 +278,35 @@ func (a *UdpAC) loadHttpConfig() error {
 	fileName := filepath.Join(ExeDirPath, "etc", "http.toml")
 	content, err := os.ReadFile(fileName)
 	if err != nil {
-		log.Error("failed to read http config: %v", err)
+		a.httpListenerState.Store("failed")
+		log.Critical("AC HTTP listener configuration is unavailable; UDP and network protection remain active: %v", err)
 	}
 
-	var httpConf HttpConfig
-	if unmarshalErr := toml.Unmarshal(content, &httpConf); unmarshalErr != nil {
-		log.Error("failed to unmarshal http config: %v", unmarshalErr)
-	}
-	if updateErr := a.updateHttpConfig(httpConf); updateErr != nil {
-		log.Error("http config was not applied: %v", updateErr)
-		if errors.Is(updateErr, errTLSCertificate) {
-			return updateErr
+	if err == nil {
+		var httpConf HttpConfig
+		if unmarshalErr := toml.Unmarshal(content, &httpConf); unmarshalErr != nil {
+			if a.httpServer == nil || !a.httpServer.IsRunning() {
+				a.httpListenerState.Store("failed")
+			}
+			log.Critical("failed to unmarshal AC http config, the HTTP listener will not start: %v", unmarshalErr)
+		} else if updateErr := a.updateHttpConfig(httpConf); updateErr != nil {
+			log.Error("http config was not applied: %v", updateErr)
 		}
 	}
 
 	httpConfigWatch = utils.WatchFile(fileName, func() {
 		log.Info("http config: %s has been updated", fileName)
-		if content, err = a.loadConfigFile(fileName); err == nil {
-			if err = toml.Unmarshal(content, &httpConf); err == nil {
-				if updateErr := a.updateHttpConfig(httpConf); updateErr != nil {
-					log.Error("http config was not applied on reload: %v", updateErr)
-				}
-			}
+		newContent, loadErr := a.loadConfigFile(fileName)
+		if loadErr != nil {
+			return
+		}
+		var newConf HttpConfig
+		if unmarshalErr := toml.Unmarshal(newContent, &newConf); unmarshalErr != nil {
+			log.Error("failed to unmarshal AC http config on reload, keeping the running config: %v", unmarshalErr)
+			return
+		}
+		if updateErr := a.updateHttpConfig(newConf); updateErr != nil {
+			log.Error("http config was not applied on reload: %v", updateErr)
 		}
 	})
 	return nil
@@ -417,10 +424,13 @@ func (a *UdpAC) updateHttpConfig(httpConf HttpConfig) (err error) {
 			a.httpServer = hs
 			err = hs.Start(a, &httpConf)
 			if err != nil {
+				a.httpListenerState.Store("failed")
+				log.Critical("configured AC HTTP listener is unavailable; UDP and network protection remain active and plaintext fallback is disabled: %v", err)
 				return err
 			}
 		}
 	} else {
+		a.httpListenerState.Store("disabled")
 		// stop http server
 		if a.httpServer != nil && a.httpServer.IsRunning() {
 			go a.httpServer.Stop()
@@ -624,9 +634,6 @@ func (a *UdpAC) updateEtcdConfig(content []byte, baseLoad bool) (err error) {
 
 	if httpErr := a.updateHttpConfig(acEtcdConfig.HttpConfig); httpErr != nil {
 		log.Error("remote HTTP config was not applied: %v", httpErr)
-		if !baseLoad && errors.Is(httpErr, errTLSCertificate) {
-			return httpErr
-		}
 	}
 	expanded, expandErr := normalizeAndExpand(acEtcdConfig.Servers)
 	if expandErr != nil {

@@ -120,8 +120,8 @@ func TestServerFailedListenerCleansConnectionsAndCannotOverwriteReplacement(t *t
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if _, err := io.WriteString(conn, "GET /missing HTTP/1.1\r\nHost: localhost\r\n\r\n"); err != nil {
-		t.Fatal(err)
+	if _, writeErr := io.WriteString(conn, "GET /missing HTTP/1.1\r\nHost: localhost\r\n\r\n"); writeErr != nil {
+		t.Fatal(writeErr)
 	}
 	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
 	if err != nil {

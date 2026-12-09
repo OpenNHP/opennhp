@@ -268,6 +268,9 @@ while read -r name user host log_dir || [ -n "$name" ]; do
       any_failed=1
       continue
     fi
+    if [ "$date" = "$TODAY" ]; then
+      log "info" "$name/$date: today transfer: $(wc -c <"$tmp") bytes"
+    fi
     # Reject empty files and files that do not end in a newline (which would
     # indicate the writer was mid-line when we cut the connection).
     if [ ! -s "$tmp" ]; then

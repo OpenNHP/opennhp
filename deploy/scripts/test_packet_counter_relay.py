@@ -41,13 +41,30 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(set(payload), {'schemaVersion', 'count', 'observedAt', 'startedAt'})
         self.assertLess(len(json.dumps(payload)), 2048)
 
+    def test_persist_writes_atomically_and_publish_is_optional_without_bucket(self):
+        import tempfile
+        data = sample()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(relay, 'ROOT', Path(tmp)):
+            relay.persist('server', data['instance'], data['generation'], data)
+            directory = Path(tmp) / 'counter' / 'server' / data['instance']
+            files = list(directory.iterdir())
+            self.assertEqual([f.name for f in files], [data['generation'] + '.json'])
+            saved = json.loads(files[0].read_text())
+            self.assertEqual(saved['source'], 'server')
+            self.assertEqual(saved['count'], 5)
+            with self.assertRaises(ValueError):
+                relay.persist('../x', data['instance'], data['generation'], data)
+        with patch.dict(os.environ, {}, clear=True), patch.object(relay.subprocess, 'run') as run:
+            relay.publish(data)
+        run.assert_not_called()
+
     def test_a_failed_source_and_bad_config_do_not_stop_the_healthy_source(self):
         config = 'server ec2-user server /logs\ninvalid\nac ec2-user ac /logs\n'
         results = [subprocess.CalledProcessError(1, ['ssh'], stderr=b'missing counter'),
                    subprocess.CompletedProcess(['ssh'], 0, stdout=json.dumps(sample()).encode())]
         with patch.object(Path, 'read_text', return_value=config), \
              patch.object(relay.subprocess, 'run', side_effect=results), \
-             patch.object(relay, 'publish') as publish, patch('sys.stdout', new_callable=io.StringIO) as log:
+             patch.object(relay, 'persist'), patch.object(relay, 'publish') as publish, patch('sys.stdout', new_callable=io.StringIO) as log:
             relay.collect_once()
         self.assertEqual(publish.call_count, 1)
         self.assertIn('missing counter', log.getvalue())

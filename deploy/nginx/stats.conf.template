@@ -93,7 +93,7 @@ server {
     # nginx drops the server-level ones in any block that sets its own.
     location = /index.json {
         limit_except GET HEAD { deny all; }
-        add_header Cache-Control "public, max-age=300" always;
+        add_header Cache-Control "public, max-age=60" always;
         add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
         add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
         add_header X-Content-Type-Options "nosniff" always;
@@ -107,7 +107,7 @@ server {
     # Same short cache-control as index.json, same repeated headers.
     location = /totalnumber.js {
         limit_except GET HEAD { deny all; }
-        add_header Cache-Control "public, max-age=300" always;
+        add_header Cache-Control "public, max-age=30" always;
         add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
         add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
         add_header X-Content-Type-Options "nosniff" always;
@@ -117,7 +117,7 @@ server {
     # index.html: same as above. The browser hits it first.
     location = / {
         limit_except GET HEAD { deny all; }
-        add_header Cache-Control "public, max-age=300" always;
+        add_header Cache-Control "public, max-age=30" always;
         add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
         add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
         add_header X-Content-Type-Options "nosniff" always;

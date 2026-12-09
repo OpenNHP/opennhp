@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // siteTitle is the site's headline: the index page's <h1> and its og:title.
@@ -29,7 +30,7 @@ const siteURL = "https://stats.opennhp.org/"
 // today, and search and social copy is written for the whole deployment.
 const (
 	siteDescription   = "Real attack data from servers hidden by OpenNHP. Daily stats on port scans, SYN floods and probes silently dropped before they could connect."
-	siteOGDescription = "Every scan and probe that hit our OpenNHP-protected servers, silently dropped before it could connect. Updated daily."
+	siteOGDescription = "Every scan and probe that hit our OpenNHP-protected servers, silently dropped before it could connect. Updated hourly."
 )
 
 // siteOGImage is the preview image social platforms show when the homepage is
@@ -365,9 +366,9 @@ func totalNumberJS(total uint64, sources, regions int, since string, baseline hi
 	// The comment never spells a constant out in full: the deploy gate greps
 	// each one by name, and a second match would hand it two lines.
 	b.WriteString("// The last constant counts regions: distinct ISO 3166-1 alpha-2 codes.\n")
-	fmt.Fprintf(&b, "const NHP_TOTAL_ATTACK_BLOCKED = %d;\n", total)
-	fmt.Fprintf(&b, "const NHP_TOTAL_ATTACK_SOURCE_IPS = %d;\n", sources)
-	fmt.Fprintf(&b, "const NHP_TOTAL_ATTACK_REGIONS = %d;\n", regions)
+	fmt.Fprintf(&b, "var NHP_TOTAL_ATTACK_BLOCKED = %d;\n", total)
+	fmt.Fprintf(&b, "var NHP_TOTAL_ATTACK_SOURCE_IPS = %d;\n", sources)
+	fmt.Fprintf(&b, "var NHP_TOTAL_ATTACK_REGIONS = %d;\n", regions)
 	return b.String()
 }
 
@@ -391,7 +392,7 @@ const countUpJS = `(function () {
   "use strict";
   var reduce = window.matchMedia &&
     window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (reduce || typeof requestAnimationFrame !== "function") return;
+  var animate = !(reduce || typeof requestAnimationFrame !== "function");
 
   var DURATION = 2500;
   function easeOutExpo(t) {
@@ -438,7 +439,49 @@ const countUpJS = `(function () {
   }
 
   var els = document.querySelectorAll("[data-total]");
-  for (var n = 0; n < els.length; n++) countUp(els[n]);
+  if (animate) for (var n = 0; n < els.length; n++) countUp(els[n]);
+
+  // Live refresh of the hero total. totalnumber.js is re-injected as a
+  // same-origin script (CSP allows script-src 'self' but not fetch); it
+  // declares its constants with var so a second load is not a SyntaxError.
+  var hero = document.getElementById("total-attacks");
+  var stamp = document.getElementById("live-updated");
+  var shown = hero ? parseInt(hero.getAttribute("data-total"), 10) : NaN;
+  function show(to) {
+    if (to === shown) return;
+    var from = shown;
+    shown = to;
+    hero.setAttribute("data-total", String(to));
+    if (reduce || to < from || typeof requestAnimationFrame !== "function") {
+      hero.textContent = to.toLocaleString("en-US");
+      return;
+    }
+    var t0 = null;
+    function step(now) {
+      if (t0 === null) t0 = now;
+      var p = Math.min((now - t0) / 1200, 1);
+      hero.textContent = Math.round(from + (to - from) * easeOutExpo(p))
+        .toLocaleString("en-US");
+      if (p < 1) requestAnimationFrame(step);
+    }
+    requestAnimationFrame(step);
+  }
+  function refresh() {
+    var s = document.createElement("script");
+    s.src = "totalnumber.js?ts=" + Date.now();
+    s.onload = function () {
+      var v = window.NHP_TOTAL_ATTACK_BLOCKED;
+      if (typeof v === "number" && isFinite(v) && v >= 0) {
+        show(v);
+        if (stamp) stamp.textContent = "live counter updated " +
+          new Date().toISOString().slice(11, 19) + " UTC";
+      }
+      if (s.parentNode) s.parentNode.removeChild(s);
+    };
+    s.onerror = function () { if (s.parentNode) s.parentNode.removeChild(s); };
+    document.head.appendChild(s);
+  }
+  if (hero && isFinite(shown)) setInterval(refresh, 30000);
 })();
 `
 
@@ -488,7 +531,11 @@ func flagsFor(s SiteDaySummary) []siteFlag {
 		out = append(out, siteFlag{Label: "history", Class: "tag-info"})
 	}
 	if s.Partial {
-		out = append(out, siteFlag{Label: "partial", Class: "tag-warn"})
+		label := "partial"
+		if t, err := time.Parse(time.RFC3339, s.AsOf); err == nil {
+			label = "in progress · updated " + t.UTC().Format("15:04") + " UTC"
+		}
+		out = append(out, siteFlag{Label: label, Class: "tag-warn"})
 	}
 	if s.BudgetExhausted {
 		out = append(out, siteFlag{Label: "budget", Class: "tag-warn"})
@@ -586,7 +633,7 @@ footer{margin-top:34px;padding-top:14px;border-top:1px solid var(--line);color:v
 <main>
 <header>
 <h1>{{.SiteTitle}}</h1>
-<p class="muted">A live log of every scan and probe that hit our OpenNHP-protected server and was silently dropped before it could connect. Updated daily.</p>
+<p class="muted">A live log of every scan and probe that hit our OpenNHP-protected server and was silently dropped before it could connect. Updated hourly.</p>
 </header>
 
 {{if .SinceDay}}
@@ -595,6 +642,7 @@ footer{margin-top:34px;padding-top:14px;border-top:1px solid var(--line);color:v
 <div class="hero-stat">
 <div><span class="hero-num" id="total-attacks" data-total="{{.TotalRaw}}">{{.TotalDropPkts}}</span></div>
 <div class="hero-label">Attack packets blocked</div>
+<div class="muted" id="live-updated"></div>
 </div>
 {{if .TotalSources}}<div class="hero-stat">
 <div><span class="hero-num" id="total-sources" data-total="{{.TotalSources}}">{{group .TotalSources}}</span></div>

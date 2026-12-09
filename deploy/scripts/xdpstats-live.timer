@@ -1,0 +1,14 @@
+# Fires xdpstats-live.service every 30 seconds. Persistent=false: a live value
+# needs no catch-up run.
+
+[Unit]
+Description=Live packet total for stats.opennhp.org (every 30 s)
+
+[Timer]
+OnCalendar=*-*-* *:*:00,30 UTC
+AccuracySec=1s
+Persistent=false
+Unit=xdpstats-live.service
+
+[Install]
+WantedBy=timers.target

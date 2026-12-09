@@ -33,6 +33,8 @@ func run(args []string, stdout io.Writer) error {
 		switch args[0] {
 		case "site":
 			return runSite(args[1:], stdout)
+		case "live":
+			return runLive(args[1:], stdout)
 		case "history":
 			return runHistory(args[1:], stdout)
 		}

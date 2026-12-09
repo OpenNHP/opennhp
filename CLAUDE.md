@@ -924,6 +924,29 @@ reads `raw/ac/nhp_ac_xdp-*.log[.gz]` and labels it `nhp-ac`; a file whose prefix
 disagrees with its directory is ignored. This depends on nhp-acd writing
 `nhp_ac_xdp-YYYY-MM-DD.log` in the server's `[NHP-DROP]` line shape.
 
+**Live packet total.** Two cadences feed the site. The log chain
+(`xdpstats.timer`, hourly at :20 UTC) publishes day pages, `index.json`, source
+IPs and regions. `xdpstats-live.timer` (every 30 s) runs `xdplog-report live`,
+which reads the exact XDP drop-counter snapshots `nhp-packet-counter-relay`
+now also writes under `~/xdpstats/counter/<source>/<instance>/<generation>.json`
+(S3 upload is optional; the sampler is installed whether or not
+`PACKET_STATS_BUCKET` is set) and patches **only** `NHP_TOTAL_ATTACK_BLOCKED` in
+`totalnumber.js` and the hero span in `index.html`. `index.json` is never
+written by it, which is why the deploy's "site was rewritten" gate checks
+`index.json`. Formula: index `drop_pkts` for days before today, plus counter
+increments of completed days the index does not carry yet, plus today's counter
+increments, summed over **server and ac**. Increments are bucketed per counter
+generation (a restart is a new generation) with the day's first observed count
+as baseline; a generation first seen mid-life is adopted at its current count,
+so a missing `counter-state.json` undercounts today and heals when the log
+takes over. No usable counter data falls back to the sum of every index row. The
+counter counts every `XDP_DROP`, the log only recorded attack drops, so the
+total can step down slightly at takeover; it is not clamped. `totalnumber.js`
+uses `var` (not `const`) so the homepage can re-inject it. The live run is a
+shadow run unless `/etc/nhp-xdpstats-live` has `XDPSTATS_LIVE_PUBLISH=1`
+(`deploy-demo-v2` input `live_publish`); `xdplog-report live -check -logs raw`
+compares counter increments with the logs.
+
 **Manual backfill.** If `xdpstats.timer` missed a window longer than the
 daemon's 14-day retention, the missing days are unrecoverable; the next
 deploy should add a one-shot run of `xdplogs-collect.sh -v` after the gap is

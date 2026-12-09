@@ -378,7 +378,7 @@ gate (`CapAmb` must be 0, `CapPrm/CapEff` must be `v & ~BPF == 0`). Instead,
 net.ipv4.ip_unprivileged_port_start=443` to the drop-in, and writes
 `/etc/sysctl.d/99-nhp-server.conf` for persistence. The same line is in
 `terraform/demo/userdata/server.sh` so new hosts start the same way; the two
-must stay in sync (see the note above about `ignore_changes = [user_data]`).
+must stay in sync (see the note above about `ignore_changes = [user_data, ami]`).
 Relaxing that floor widens the range any unprivileged process on the host
 may bind to, but the XDP filter is what limits the host's inbound exposure
 now that `aws_security_group.server` is deliberately open to all ports (see
@@ -610,7 +610,7 @@ Capabilities (`CAP_BPF CAP_NET_ADMIN CAP_PERFMON`) plus a root `ExecStartPre`
 that prepares `/sys/fs/bpf` come from `terraform/demo/userdata/server.sh` on new
 hosts and from a systemd drop-in installed by `deploy-server` on existing
 ones — keep the two in sync. `aws_instance.server` carries
-`lifecycle { ignore_changes = [user_data] }` for the same reason
+`lifecycle { ignore_changes = [user_data, ami] }` for the same reason
 `aws_instance.ac` does: an in-place `user_data` update stops and starts the
 instance, and cloud-init would not re-run the script anyway, so a userdata edit
 would cost an nhp-server outage and change nothing on the host.
@@ -815,10 +815,10 @@ by the deploy) and says so in the collect log either way.
   `snapshot` (the fixed root-owned aggregate sampler; no arbitrary arguments);
   anything else (shell, scp, sftp, paths with `/`, dates that don't match
   `^\d{4}-\d{2}-\d{2}$`) is rejected at the script. The matching private key
-  is `stats_collector_ssh_private_key` in `opennp/demo`; the public half is
+  is `stats_collector_ssh_private_key` in `opennhp/demo`; the public half is
   installed by `deploy-server` with
-  `command=".../nhp-xdplog-export.sh",no-port-forwarding,no-X11-forwarding,
-  no-agent-forwarding,no-pty`. The descriptive `#` marker sits on its OWN
+  `from="<relay private IP>",restrict,command=".../nhp-xdplog-export.sh"`.
+  The descriptive `#` marker sits on its OWN
   line above the entry, because sshd reads any line *starting* with `#` as a
   comment and would otherwise never authorize the key.
 - **Relay (collector)**: a systemd timer (`deploy/scripts/xdpstats.timer`,
@@ -978,7 +978,7 @@ run (triggered by the `deploy-demo-v2` workflow).
 | `ssh_deploy_public_key` | derived in CI via `ssh-keygen -y` and passed as `TF_VAR_deploy_public_key` | `aws_key_pair.deploy` → `ec2-user` authorized keys |
 | `ssh_host_keys` | `infra-demo` workflow on `apply` | CI `known_hosts` for strict host key checking |
 | `stats_collector_ssh_private_key` | `scripts/generate-nhp-keys.sh` (idempotent; ed25519 via `ssh-keygen -t ed25519 -N ""`) | relay host's `~/.ssh/stats_collector_key` (installed by `deploy-xdpstats`); used by `xdpstats-collect.sh` to pull from nhp-server |
-| `stats_collector_ssh_public_key` | same | nhp-server's `~ec2-user/.ssh/authorized_keys` (appended by `deploy-server` with `command=…/nhp-xdplog-export.sh`,no-*); verified to match the private half before install |
+| `stats_collector_ssh_public_key` | same | nhp-server's `~ec2-user/.ssh/authorized_keys` (appended by `deploy-server` with `from=<relay IP>,restrict,command=…/nhp-xdplog-export.sh`); verified to match the private half before install |
 
 > Cluster 2 has been decommissioned. The corresponding fields
 > (`nhp_jsagent2_*`, `nhp_server2_*`, `nhp_ac2_*`) used to be listed here

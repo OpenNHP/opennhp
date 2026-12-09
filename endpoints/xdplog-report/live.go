@@ -125,7 +125,7 @@ func readSnap(p string) (counterSnap, error) {
 	if err != nil {
 		return s, err
 	}
-	if err := json.Unmarshal(b, &s); err != nil {
+	if err = json.Unmarshal(b, &s); err != nil {
 		return s, err
 	}
 	rel := strings.Split(filepath.ToSlash(p), "/")

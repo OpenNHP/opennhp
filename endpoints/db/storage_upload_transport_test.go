@@ -78,6 +78,73 @@ func TestStorageUploadExplicitHTTPWithoutProbe(t *testing.T) {
 	}
 }
 
+func TestStorageUploadRejectsInvalidTransportConfigBeforeSending(t *testing.T) {
+	tests := []struct {
+		name   string
+		scheme string
+		caFile string
+		want   string
+	}{
+		{name: "unknown scheme", scheme: "ftp", want: "invalid storage upload scheme"},
+		{name: "HTTP with CA", scheme: "http", caFile: "ca.pem", want: "StorageTLSCAFile requires HTTPS"},
+		{name: "legacy probe with CA", caFile: "ca.pem", want: "StorageTLSCAFile requires HTTPS"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := &fakeStorageServer{}
+			a, _ := newUploadDevice(t, common.CIPHER_SCHEME_CURVE, handler)
+			a.config.StorageUploadScheme = tt.scheme
+			a.config.StorageTLSCAFile = tt.caFile
+			_, err := a.UploadFileToNHPServer(writeUploadFile(t))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("unexpected transport configuration result: %v", err)
+			}
+			if handler.probes != 0 || handler.checked {
+				t.Fatalf("invalid transport configuration contacted server: probes=%d, uploaded=%t", handler.probes, handler.checked)
+			}
+		})
+	}
+}
+
+func TestStorageUploadHTTPSRejectsUnusableCAFileBeforeSending(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		path func(*testing.T) string
+		want string
+	}{
+		{
+			name: "missing file",
+			path: func(t *testing.T) string { return filepath.Join(t.TempDir(), "missing.pem") },
+			want: "load storage TLS CA file",
+		},
+		{
+			name: "invalid PEM",
+			path: func(t *testing.T) string {
+				path := filepath.Join(t.TempDir(), "invalid.pem")
+				if err := os.WriteFile(path, []byte("not a certificate"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return path
+			},
+			want: "contains no certificates",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := &fakeStorageServer{}
+			a, _ := newUploadDevice(t, common.CIPHER_SCHEME_CURVE, handler)
+			a.config.StorageUploadScheme = "https"
+			a.config.StorageTLSCAFile = tt.path(t)
+			_, err := a.UploadFileToNHPServer(writeUploadFile(t))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("unusable CA file result: %v", err)
+			}
+			if handler.probes != 0 || handler.checked {
+				t.Fatalf("unusable CA file contacted server: probes=%d, uploaded=%t", handler.probes, handler.checked)
+			}
+		})
+	}
+}
+
 func TestStorageUploadUnconfiguredHTTPKeepsLegacySelection(t *testing.T) {
 	handler := &fakeStorageServer{}
 	a, _ := newUploadDevice(t, common.CIPHER_SCHEME_CURVE, handler)

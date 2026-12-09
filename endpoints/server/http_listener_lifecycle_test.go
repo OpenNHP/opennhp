@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -73,6 +75,118 @@ func TestServerHTTPToHTTPSReloadFailsClosedAndRecovers(t *testing.T) {
 		t.Fatalf("HTTPS listener did not recover: %v", err)
 	}
 	conn.Close()
+}
+
+func TestServerHTTPConfigWatcherFailsClosedAndRecovers(t *testing.T) {
+	dir := t.TempDir()
+	oldDir := ExeDirPath
+	ExeDirPath = dir
+	t.Cleanup(func() { ExeDirPath = oldDir })
+	s := newHTTPReloadTestServer(t)
+	path := writeHttpToml(t, dir, "EnableHttp = true\nHttpListenIp = \"127.0.0.1\"\n")
+	if err := s.loadHttpConfig(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if httpConfigWatch != nil {
+			_ = httpConfigWatch.Close()
+			httpConfigWatch = nil
+		}
+		_ = s.updateHttpConfig(HttpConfig{})
+	})
+	s.httpConfigMu.Lock()
+	addr := s.httpServer.listenAddr.String()
+	port := s.httpServer.listenAddr.Port
+	s.httpConfigMu.Unlock()
+	upgrade := fmt.Sprintf("EnableHttp = true\nEnableTLS = true\nHttpListenIp = \"127.0.0.1\"\nHttpListenPort = %d\nTLSCertFile = \"cert/cert.pem\"\nTLSKeyFile = \"cert/cert.key\"\n", port)
+	if err := os.WriteFile(path, []byte(upgrade), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitForListenerStatus(t, s.httpListenerStatus, "failed")
+	if conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond); err == nil {
+		conn.Close()
+		t.Fatal("plaintext listener survived the watched TLS upgrade")
+	}
+	writeSelfSignedTLSPair(t, dir)
+	if err := os.WriteFile(path, []byte(upgrade), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitForListenerStatus(t, s.httpListenerStatus, "running")
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", addr, &tls.Config{InsecureSkipVerify: true}) //nolint:gosec // local test certificate
+	if err != nil {
+		t.Fatalf("watched HTTPS listener did not recover: %v", err)
+	}
+	conn.Close()
+}
+
+func TestServerMissingHTTPConfigReportsFailedListener(t *testing.T) {
+	oldDir := ExeDirPath
+	ExeDirPath = t.TempDir()
+	t.Cleanup(func() { ExeDirPath = oldDir })
+	s := newHTTPReloadTestServer(t)
+	if err := s.loadHttpConfig(); err == nil {
+		t.Fatal("missing http.toml was accepted")
+	}
+	if s.httpListenerStatus() != "failed" || s.httpServer != nil {
+		t.Fatalf("missing http.toml: status=%s, listener=%v", s.httpListenerStatus(), s.httpServer)
+	}
+}
+
+func waitForListenerStatus(t *testing.T, status func() string, want string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for status() != want && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := status(); got != want {
+		t.Fatalf("HTTP listener status = %q, want %q", got, want)
+	}
+}
+
+func TestServerLateHTTPReloadCannotRestartStoppedListener(t *testing.T) {
+	s := newHTTPReloadTestServer(t)
+	conf := HttpConfig{EnableHttp: true, HttpListenIp: "127.0.0.1"}
+	if err := s.updateHttpConfig(conf); err != nil {
+		t.Fatal(err)
+	}
+	addr := s.httpServer.listenAddr.String()
+	s.httpConfigMu.Lock()
+	s.httpConfigClosed = true
+	s.httpServer.Stop()
+	s.httpConfigMu.Unlock()
+	if err := s.updateHttpConfig(conf); err != nil {
+		t.Fatal(err)
+	}
+	if conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond); err == nil {
+		conn.Close()
+		t.Fatal("late reload restarted the stopped HTTP listener")
+	}
+}
+
+func TestServerTLSListenerFailureReportsHealthAndRecovers(t *testing.T) {
+	dir := t.TempDir()
+	oldDir := ExeDirPath
+	ExeDirPath = dir
+	t.Cleanup(func() { ExeDirPath = oldDir })
+	cert, key := writeSelfSignedTLSPair(t, dir)
+	s := newHTTPReloadTestServer(t)
+	conf := HttpConfig{EnableHttp: true, EnableTLS: true, HttpListenIp: "127.0.0.1", TLSCertFile: cert, TLSKeyFile: key}
+	if err := s.updateHttpConfig(conf); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.updateHttpConfig(HttpConfig{}) })
+	old := s.httpServer
+	conf.HttpListenPort = old.listenAddr.Port
+	if err := old.listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitForListenerStatus(t, s.httpListenerStatus, "failed")
+	if err := s.updateHttpConfig(conf); err != nil {
+		t.Fatal(err)
+	}
+	if s.httpListenerStatus() != "running" || s.httpServer == old {
+		t.Fatal("failed TLS listener did not recover with new health owner")
+	}
 }
 
 func TestServerHTTPSBindFailureDoesNotRestorePlaintext(t *testing.T) {

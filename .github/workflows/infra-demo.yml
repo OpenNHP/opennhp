@@ -100,9 +100,9 @@ jobs:
           fi
           if [ "$REPLACE_RELAY" = true ] && {
             [ "$TF_ACTION" != plan ] || [ "$RETAIN_PLAN" != true ] || [ -n "$REVIEWED_PLAN" ] ||
-              [ "$SYNC_CA" = true ] || [ "$OPEN_ALL_PORTS" != true ] || [ "$OPEN_AC_ALL_PORTS" != true ];
+              [ "$SYNC_CA" = true ];
           }; then
-            echo '::error::Relay replacement requires a retained plan with both existing port policies and no CA change.'
+            echo '::error::Relay replacement requires a retained plan and no CA change.'
             exit 1
           fi
 
@@ -412,6 +412,21 @@ jobs:
           if [ "$open_all_ac" = "true" ] && [ "$ac_touched" != "0" ]; then
             echo "::error::ac_open_all_ports=true while aws_instance.ac is created or replaced in this plan."
             echo "Untick open_ac_all_ports for this run, apply, run deploy-demo-v2, confirm the AC's XDP filter is attached, then re-run with it ticked." >&2
+            exit 1
+          fi
+
+      - name: Require a Relay-only replacement plan
+        if: env.TF_ACTION == 'plan' && inputs.replace_relay
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          set -euo pipefail
+          if ! terraform show -json tfplan | jq -e '
+            [.resource_changes[] | select(.mode == "managed" and .change.actions != ["no-op"])] as $changes
+            | any($changes[]; .address == "aws_instance.relay" and
+                ((.change.actions | sort) == ["create", "delete"]))
+              and all($changes[]; .address == "aws_instance.relay" or .address == "aws_eip_association.relay")
+          ' >/dev/null; then
+            echo '::error::Expected a Relay replacement with no other managed resource changes beyond its EIP association.'
             exit 1
           fi
 

@@ -28,6 +28,14 @@ on:
         description: 'Type "deploy" to confirm deployment'
         required: true
         default: ''
+      live_publish:
+        description: 'Publish the live packet total (xdpstats-live writes totalnumber.js and the hero); no = shadow run'
+        required: false
+        type: choice
+        options:
+          - 'no'
+          - 'yes'
+        default: 'no'
       deploy_binaries:
         description: 'Deploy binaries (serverd/acd/relayd + plugins)'
         required: true
@@ -1907,7 +1915,6 @@ jobs:
           ssh nhp-server 'echo "  deploy key still authenticates; $(grep -cE "^[^#].*,(restrict|command=)" ~/.ssh/authorized_keys || true) restricted-key line(s)"'
 
       - name: Install opt-in packet sampler on nhp-server
-        if: vars.PACKET_STATS_BUCKET != ''
         run: |
           set -euo pipefail
           scp repo/deploy/scripts/packet-counter-export.py repo/deploy/scripts/install-packet-sampler.sh nhp-server:/tmp/
@@ -3205,7 +3212,6 @@ jobs:
           REMOTE
 
       - name: Install opt-in packet sampler on nhp-ac
-        if: vars.PACKET_STATS_BUCKET != ''
         run: |
           set -euo pipefail
           scp repo/deploy/scripts/packet-counter-export.py repo/deploy/scripts/install-packet-sampler.sh nhp-ac:/tmp/
@@ -4203,6 +4209,22 @@ jobs:
              sudo systemctl daemon-reload && \
              sudo systemctl enable --now xdpstats.timer"
 
+          # 4b. Live packet total: a 30 s timer that patches only the
+          #     packet-total figure. Shadow (XDPSTATS_LIVE_PUBLISH=0) unless
+          #     the live_publish input says yes. counter/ must exist before
+          #     the sampler unit's ReadWritePaths can start.
+          LIVE_PUBLISH=0
+          if [ "${{ github.event.inputs.live_publish }}" = "yes" ]; then LIVE_PUBLISH=1; fi
+          scp $SSH_OPTS repo/deploy/scripts/xdpstats-live.service $TARGET:/tmp/xdpstats-live.service
+          scp $SSH_OPTS repo/deploy/scripts/xdpstats-live.timer   $TARGET:/tmp/xdpstats-live.timer
+          ssh $SSH_OPTS $TARGET \
+            "sudo install -d -o ec2-user -g ec2-user -m 0750 /home/ec2-user/xdpstats/counter && \
+             sudo install -m 0644 /tmp/xdpstats-live.service /etc/systemd/system/xdpstats-live.service && \
+             sudo install -m 0644 /tmp/xdpstats-live.timer   /etc/systemd/system/xdpstats-live.timer && \
+             printf 'XDPSTATS_LIVE_PUBLISH=%s\n' '$LIVE_PUBLISH' | sudo tee /etc/nhp-xdpstats-live >/dev/null && \
+             sudo systemctl daemon-reload && \
+             sudo systemctl enable --now xdpstats-live.timer"
+
           # 5. Ensure the collector can reach its lock file (raw/.lock).
           #    ssh-ed ec2-user is fine; the script runs as the same user.
           ssh $SSH_OPTS $TARGET "touch $REMOTE_DIR/collect.log && chmod 0640 $REMOTE_DIR/collect.log"
@@ -4251,7 +4273,7 @@ jobs:
           #   1. the collect log lines THIS run wrote — not the log's last
           #      line, which a later run can overwrite — say the run was
           #      forced and that the site rewrote the index;
-          #   2. the published index.html is newer than a marker created
+          #   2. the published index.json is newer than a marker created
           #      before the run, which is what "republished" means for the
           #      file nginx serves.
           #
@@ -4315,9 +4337,11 @@ jobs:
           # 2. The published index was rewritten. The site's own line says
           #    the index was written; the file's timestamp says the file
           #    nginx serves was rewritten.
-          republished=$(ssh $SSH_OPTS $TARGET "find $WEB_ROOT/index.html -newer $MARKER 2>/dev/null" || true)
+          # index.json, not index.html: the live-total writer patches index.html
+          # every 30 s, which would make an index.html check vacuous.
+          republished=$(ssh $SSH_OPTS $TARGET "find $WEB_ROOT/index.json -newer $MARKER 2>/dev/null" || true)
           if [ -z "$republished" ]; then
-            echo "ERROR: the published index.html was not rewritten by this run; the site still serves the previous build" >&2
+            echo "ERROR: the published index.json was not rewritten by this run; the site still serves the previous build" >&2
             echo "--- the lines this run wrote to the collect log ---" >&2
             printf '%s\n' "$run_log" | tail -n 40 >&2
             exit 1
@@ -4444,23 +4468,32 @@ jobs:
             echo "ERROR: the xdpstats timer is not active; the daily collection would stop" >&2
             exit 1
           fi
-          ssh $SSH_OPTS $TARGET "systemctl list-timers xdpstats.timer --no-pager" || true
+          ssh $SSH_OPTS $TARGET "sudo systemctl enable --now xdpstats-live.timer" || true
+          if ! ssh $SSH_OPTS $TARGET "sudo systemctl is-active xdpstats-live.timer"; then
+            echo "ERROR: the xdpstats-live timer is not active; the live total would stop" >&2
+            exit 1
+          fi
+          ssh $SSH_OPTS $TARGET "systemctl list-timers xdpstats.timer xdpstats-live.timer --no-pager" || true
           ssh $SSH_OPTS $TARGET "rm -f /tmp/xdpstats-deploy-marker" || true
 
       - name: Install aggregate packet uploader
-        if: vars.PACKET_STATS_BUCKET != ''
         env:
           PACKET_STATS_BUCKET: ${{ vars.PACKET_STATS_BUCKET }}
           PACKET_STATS_REGION: ${{ vars.PACKET_STATS_REGION || env.AWS_REGION }}
           RELAY_IP: ${{ needs.configure.outputs.relay_public_ip }}
         run: |
           set -euo pipefail
-          [[ "$PACKET_STATS_BUCKET" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]]
-          [[ "$PACKET_STATS_REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]]
+          # The S3 upload is optional; the local snapshot under
+          # ~/xdpstats/counter is what the stats site's live total reads.
+          # An empty bucket installs the sampler without uploading.
+          if [ -n "$PACKET_STATS_BUCKET" ]; then
+            [[ "$PACKET_STATS_BUCKET" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]]
+            [[ "$PACKET_STATS_REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]]
+          fi
           TARGET="${{ env.DEPLOY_USER }}@$RELAY_IP"
           SSH_OPTS=(-i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o BatchMode=yes)
           scp "${SSH_OPTS[@]}" repo/deploy/scripts/packet-counter-export.py repo/deploy/scripts/packet-counter-relay.py repo/deploy/scripts/packet-counter-relay.service "$TARGET:/tmp/"
-          ssh "${SSH_OPTS[@]}" "$TARGET" "set -eu; command -v aws >/dev/null; command -v python3 >/dev/null; sudo install -o root -g root -m 0755 /tmp/packet-counter-export.py /usr/local/bin/nhp-packet-counter; sudo install -o root -g root -m 0755 /tmp/packet-counter-relay.py /usr/local/bin/nhp-packet-counter-relay; sudo install -o root -g root -m 0644 /tmp/packet-counter-relay.service /etc/systemd/system/nhp-packet-counter-relay.service; printf 'PACKET_STATS_BUCKET=%s\nPACKET_STATS_REGION=%s\n' '$PACKET_STATS_BUCKET' '$PACKET_STATS_REGION' | sudo tee /etc/nhp-packet-counter >/dev/null; sudo systemctl daemon-reload; sudo systemctl enable nhp-packet-counter-relay.service; sudo systemctl restart nhp-packet-counter-relay.service"
+          ssh "${SSH_OPTS[@]}" "$TARGET" "set -eu; if [ -n '$PACKET_STATS_BUCKET' ]; then command -v aws >/dev/null; fi; command -v python3 >/dev/null; sudo install -d -o ec2-user -g ec2-user -m 0750 /home/ec2-user/xdpstats /home/ec2-user/xdpstats/counter; sudo install -o root -g root -m 0755 /tmp/packet-counter-export.py /usr/local/bin/nhp-packet-counter; sudo install -o root -g root -m 0755 /tmp/packet-counter-relay.py /usr/local/bin/nhp-packet-counter-relay; sudo install -o root -g root -m 0644 /tmp/packet-counter-relay.service /etc/systemd/system/nhp-packet-counter-relay.service; printf 'PACKET_STATS_BUCKET=%s\nPACKET_STATS_REGION=%s\n' '$PACKET_STATS_BUCKET' '$PACKET_STATS_REGION' | sudo tee /etc/nhp-packet-counter >/dev/null; sudo systemctl daemon-reload; sudo systemctl enable nhp-packet-counter-relay.service; sudo systemctl restart nhp-packet-counter-relay.service"
 
       - name: Cleanup
         if: always()

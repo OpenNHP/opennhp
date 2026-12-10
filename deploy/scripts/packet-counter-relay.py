@@ -43,16 +43,47 @@ def validated(data):
     return data['instance'], data['generation'], payload
 
 
+def persist(source, instance, generation, data):
+    """Atomically write one validated snapshot under ROOT/counter.
+
+    The temp file lives in the target directory (never /tmp: the unit has
+    PrivateTmp) so os.replace stays on one filesystem.
+    """
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,32}', source):
+        raise ValueError('Invalid source name')
+    directory = ROOT / 'counter' / source / instance
+    directory.mkdir(parents=True, exist_ok=True, mode=0o750)
+    body = json.dumps({'source': source, **data}, separators=(',', ':'))
+    with tempfile.NamedTemporaryFile('w', dir=directory, delete=False) as out:
+        temp = out.name
+        try:
+            out.write(body)
+            out.flush()
+            os.fsync(out.fileno())
+            os.chmod(temp, 0o640)
+            os.replace(temp, directory / f'{generation}.json')
+        except BaseException:
+            try:
+                os.unlink(temp)
+            except FileNotFoundError:
+                pass
+            raise
+
+
 def publish(data):
     instance, generation, payload = validated(data)
+    region = os.environ.get('PACKET_STATS_REGION')
+    bucket = os.environ.get('PACKET_STATS_BUCKET')
+    if not region or not bucket:
+        return  # S3 upload is optional; the local snapshot feeds the stats site
     body = json.dumps(payload, separators=(',', ':'))
     if len(body.encode()) > 2048:
         raise ValueError('Snapshot is too large')
     with tempfile.NamedTemporaryFile(mode='w') as output:
         output.write(body)
         output.flush()
-        subprocess.run(['aws', 's3api', 'put-object', '--region', os.environ['PACKET_STATS_REGION'],
-            '--bucket', os.environ['PACKET_STATS_BUCKET'], '--key',
+        subprocess.run(['aws', 's3api', 'put-object', '--region', region,
+            '--bucket', bucket, '--key',
             f'packet-input/opennhp/{instance}/{generation}.json', '--body', output.name,
             '--content-type', 'application/json', '--server-side-encryption', 'AES256'],
             check=True, stdout=subprocess.DEVNULL, timeout=8)
@@ -73,7 +104,10 @@ def collect_once():
                 'snapshot'], check=True, capture_output=True, timeout=12)
             if len(result.stdout) > 2048:
                 raise ValueError('Remote snapshot is too large')
-            publish(json.loads(result.stdout))
+            data = json.loads(result.stdout)
+            instance, generation, _ = validated(data)
+            persist(name, instance, generation, data)
+            publish(data)
         except Exception as error:
             detail = getattr(error, 'stderr', None)
             if isinstance(detail, bytes):

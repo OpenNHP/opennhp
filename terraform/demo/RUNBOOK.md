@@ -1679,6 +1679,8 @@ Changing the AMI is now an explicit act, one host at a time:
    a retained plan or a change that forces replacement. Keep this hold until a
    reviewed recovery procedure is ready. Do not bypass it with a local apply.
    Retained plans contain deployment secrets. Request one only for review.
+   The separate destroy action is outside this apply guard. Keep it on hold
+   while the live Relay data requires this recovery proof.
 2. Before replacement, save an encrypted backup and verify a restore of the
    Relay's `~/xdpstats` (including raw data, facts, state and counter snapshots),
    `/var/www/stats` and the Let's Encrypt lineage. Check that published history

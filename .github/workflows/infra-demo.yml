@@ -29,7 +29,7 @@ on:
         type: boolean
         default: false
       replace_relay:
-        description: 'Plan a Relay replacement with the pinned AMI. Requires private plan retention and the current server and AC port policy.'
+        description: 'Review only. The workflow cannot apply a Relay replacement. Requires private plan retention and the current server and AC port policy.'
         type: boolean
         default: false
       reviewed_plan:

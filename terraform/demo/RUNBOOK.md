@@ -1676,7 +1676,9 @@ Changing the AMI is now an explicit act, one host at a time:
    `replace_relay` and `retain_plan`, using the current server and AC port inputs.
    The workflow refuses plans with other managed changes, except the Relay EIP
    association. It also refuses to apply a plan that deletes the Relay, including
-   a retained plan. Keep this hold until a reviewed recovery procedure is ready.
+   a retained plan or a change that forces replacement. Keep this hold until a
+   reviewed recovery procedure is ready. Do not bypass it with a local apply.
+   Retained plans contain deployment secrets. Request one only for review.
 2. Before replacement, save an encrypted backup and verify a restore of the
    Relay's `~/xdpstats` (including raw data, facts, state and counter snapshots),
    `/var/www/stats` and the Let's Encrypt lineage. Check that published history
@@ -1684,9 +1686,10 @@ Changing the AMI is now an explicit act, one host at a time:
    `RelayIPs` admits the new address. Verify the new Relay's SSH fingerprint
    before trusting it. Restore state before starting the collector or running
    `deploy-demo-v2`. Confirm the whitelist and XDP attachment checks pass.
-3. Only then `-replace=aws_instance.ac`, re-deploy, and finally
-   `-replace=aws_instance.server`, re-deploy (re-associate the EIP, check the
-   whitelist admits the SSH source before the filter attaches).
+3. For this staged AMI rollout, keep the AC and server replacements on hold
+   until Relay recovery and SSH access pass. After that, replace and re-deploy
+   the AC, then the server. Re-associate the server EIP and check the whitelist
+   admits the SSH source before the filter attaches.
 
 If the AMI had already drifted when the guard was added, the pending replace
 disappears from the plan instead of executing.

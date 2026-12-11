@@ -319,6 +319,20 @@ jobs:
             ${{ inputs.replace_relay && '-replace=aws_instance.relay' || '' }} \
             -out=tfplan
 
+      - name: Hold apply if the plan deletes the Relay
+        if: env.TF_ACTION == 'apply'
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          set -euo pipefail
+          if ! terraform show -json tfplan | jq -e '
+            all(.resource_changes[];
+              .address != "aws_instance.relay" or
+              (.change.actions | index("delete") | not))
+          ' >/dev/null; then
+            echo "::error::Relay apply requires verified data recovery and SSH continuity. See terraform/demo/RUNBOOK.md."
+            exit 1
+          fi
+
       # An apply that creates a DNS record and then fails before the provider
       # records its id leaves the record in Cloudflare and out of the state:
       # the next plan tries to create that record again, and the provider

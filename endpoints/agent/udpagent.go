@@ -773,8 +773,21 @@ func (a *UdpAgent) PublicKeyBase64() string {
 
 // PublicKeyBase64ByCipherScheme returns the public key matching the active
 // cipher scheme: SM2 for CIPHER_SCHEME_GMSM, curve25519 for CIPHER_SCHEME_CURVE.
+//
+// Both reads in this function are synchronized: the scheme via keyMu
+// (GetCipherScheme), against the config watcher's SetCipherScheme; the device
+// via deviceMutex, against ReinitWithKey's device swap. GetCipherScheme
+// releases keyMu before deviceMutex is taken, so the two are never held
+// together, and no caller holds knockUserMutex across this call, so there is
+// no lock-ordering cycle.
 func (a *UdpAgent) PublicKeyBase64ByCipherScheme() string {
-	if a.config.DefaultCipherScheme == common.CIPHER_SCHEME_GMSM {
+	scheme := a.config.GetCipherScheme()
+	a.deviceMutex.RLock()
+	defer a.deviceMutex.RUnlock()
+	if a.device == nil {
+		return ""
+	}
+	if scheme == common.CIPHER_SCHEME_GMSM {
 		return a.device.PublicKeyExBase64()
 	}
 	return a.device.PublicKeyBase64()

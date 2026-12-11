@@ -63,6 +63,45 @@ func nhp_agent_init(workingDir *C.char, logLevel C.int) bool {
 	return true
 }
 
+// nhp_agent_init_with_key starts the agent in memory config mode with
+// privateKey, the base64 agent private key held by the platform secure store.
+// cipherType is 0 for Curve25519 and 1 for SM2. The caller must not log
+// privateKey. Nothing in workingDir/etc is read and no config watcher is armed,
+// so no config.toml can replace the key, scheme or identity; workingDir holds
+// only the logs. Add servers with nhp_agent_add_server and resources with
+// nhp_agent_add_resource, and set the identity with nhp_agent_set_knock_user.
+//
+// If an agent is already initialized, this returns true only when that agent
+// was itself started this way and holds exactly this key and cipher scheme.
+// Otherwise it returns false and the agent is left as it is: it is never
+// silently re-keyed, and an agent started by nhp_agent_init still reads
+// workingDir/etc, so it cannot give the guarantee above even when its key
+// matches. Close it first.
+//
+//export nhp_agent_init_with_key
+func nhp_agent_init_with_key(workingDir *C.char, logLevel C.int, privateKey *C.char, cipherType C.int) bool {
+	key := deepCopyCString(privateKey)
+	if key == "" {
+		return false
+	}
+	if gAgentInstance != nil {
+		// Already initialized: success only if it is a memory-mode agent on this
+		// exact key+scheme. Returning true for a different key would leave the
+		// caller knocking with the wrong identity and no error; returning true
+		// for a file-configured agent would leave config.toml able to replace
+		// the key the caller believes is fixed.
+		return agent.AgentStartedWithKey(gAgentInstance, key, int(cipherType))
+	}
+	// Start installs the key itself (UseInMemoryConfig), so the agent is fully
+	// keyed before it is published as gAgentInstance.
+	instance, err := agent.StartWithKey(deepCopyCString(workingDir), int(logLevel), key, int(cipherType))
+	if err != nil {
+		return false
+	}
+	gAgentInstance = instance
+	return true
+}
+
 // Synchronously stop and release nhp_agent.
 //
 //export nhp_agent_close
@@ -427,4 +466,42 @@ func nhp_privkey_to_pubkey(cipherType C.int, privateBase64 *C.char) *C.char {
 	pPub := C.CString(pub)
 
 	return pPub
+}
+
+func registrationJSON(result agent.RegistrationResult) *C.char {
+	return C.CString(result.JSON())
+}
+
+// Request a one-time password so the initialized agent's key can be registered.
+// The server emails the code to email. Call nhp_agent_init_with_key and
+// nhp_agent_add_server first. cluster is the nhp-server cluster name (see
+// nhp_agent_add_resource): for a server added with nhp_agent_add_server that is
+// the server's public key. The request carries the identity passed here; the
+// agent's own knock identity is not changed.
+// The server does not answer this request, so errCode "0" means it was accepted
+// for sending, not that it arrived or that the email went out.
+// The caller must free the returned string with nhp_free_cstring.
+//
+//export nhp_agent_request_otp
+func nhp_agent_request_otp(email *C.char, deviceId *C.char, orgId *C.char, userData *C.char, aspId *C.char, resId *C.char, cluster *C.char) *C.char {
+	return registrationJSON(agent.RequestRegistrationOtp(
+		gAgentInstance, deepCopyCString(email), deepCopyCString(deviceId), deepCopyCString(orgId), deepCopyCString(userData),
+		deepCopyCString(aspId), deepCopyCString(resId), deepCopyCString(cluster),
+	))
+}
+
+// Register the initialized agent's public key with the one-time password from
+// nhp_agent_request_otp. Pass the same email, deviceId, aspId, resId and cluster: the
+// server issues the code for that user and device.
+// Blocks until the server replies. Without a reply it returns after 5 to 6
+// seconds, counted from when the server address is known (a host name is
+// resolved first), and it returns early if the agent is closed.
+// The caller must free the returned string with nhp_free_cstring.
+//
+//export nhp_agent_register
+func nhp_agent_register(email *C.char, deviceId *C.char, orgId *C.char, userData *C.char, aspId *C.char, resId *C.char, cluster *C.char, otp *C.char) *C.char {
+	return registrationJSON(agent.RegisterDevice(
+		gAgentInstance, deepCopyCString(email), deepCopyCString(deviceId), deepCopyCString(orgId), deepCopyCString(userData),
+		deepCopyCString(aspId), deepCopyCString(resId), deepCopyCString(cluster), deepCopyCString(otp),
+	))
 }

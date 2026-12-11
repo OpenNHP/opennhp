@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	toml "github.com/pelletier/go-toml/v2"
 
@@ -278,24 +279,39 @@ func (a *UdpAC) loadHttpConfig() error {
 	fileName := filepath.Join(ExeDirPath, "etc", "http.toml")
 	content, err := os.ReadFile(fileName)
 	if err != nil {
-		log.Error("failed to read http config: %v", err)
+		a.setHTTPListenerStatus(nil, "failed")
+		log.Critical("AC HTTP listener configuration is unavailable; UDP and network protection remain active: %v", err)
 	}
 
-	var httpConf HttpConfig
-	if unmarshalErr := toml.Unmarshal(content, &httpConf); unmarshalErr != nil {
-		log.Error("failed to unmarshal http config: %v", unmarshalErr)
-	}
-	if updateErr := a.updateHttpConfig(httpConf); updateErr != nil {
-		// ignore error
-		_ = updateErr
-	}
-
-	httpConfigWatch = utils.WatchFile(fileName, func() {
-		log.Info("http config: %s has been updated", fileName)
-		if content, err = a.loadConfigFile(fileName); err == nil {
-			if err = toml.Unmarshal(content, &httpConf); err == nil {
-				_ = a.updateHttpConfig(httpConf)
+	if err == nil {
+		var httpConf HttpConfig
+		if unmarshalErr := toml.Unmarshal(content, &httpConf); unmarshalErr != nil {
+			if a.httpServer == nil || !a.httpServer.IsRunning() {
+				a.setHTTPListenerStatus(nil, "failed")
 			}
+			log.Critical("failed to unmarshal AC http config, the HTTP listener will not start: %v", unmarshalErr)
+		} else if updateErr := a.updateHttpConfig(httpConf); updateErr != nil {
+			log.Error("http config was not applied: %v", updateErr)
+		}
+	}
+
+	var reloadMu sync.Mutex
+	httpConfigWatch = utils.WatchFile(fileName, func() {
+		// Serialize the read with the apply: timer callbacks can overlap.
+		reloadMu.Lock()
+		defer reloadMu.Unlock()
+		log.Info("http config: %s has been updated", fileName)
+		newContent, loadErr := a.loadConfigFile(fileName)
+		if loadErr != nil {
+			return
+		}
+		var newConf HttpConfig
+		if unmarshalErr := toml.Unmarshal(newContent, &newConf); unmarshalErr != nil {
+			log.Error("failed to unmarshal AC http config on reload, keeping the running config: %v", unmarshalErr)
+			return
+		}
+		if updateErr := a.updateHttpConfig(newConf); updateErr != nil {
+			log.Error("http config was not applied on reload: %v", updateErr)
 		}
 	})
 	return nil
@@ -397,9 +413,23 @@ func (a *UdpAC) updateBaseConfig(conf Config) (err error) {
 }
 
 func (a *UdpAC) updateHttpConfig(httpConf HttpConfig) (err error) {
+	a.httpConfigMu.Lock()
+	defer a.httpConfigMu.Unlock()
+	if a.httpConfigClosed {
+		return nil
+	}
 	utils.CatchPanicThenRun(func() {
 		err = errLoadConfig
 	})
+
+	// A TLS upgrade retires a running plaintext listener before trying the
+	// replacement. A bad certificate must leave no HTTP service behind.
+	if httpConf.EnableHttp && httpConf.EnableTLS && a.httpServer != nil &&
+		a.httpServer.IsRunning() && !a.httpServer.tlsEnabled {
+		a.httpServer.Stop()
+		a.httpServer = nil
+		a.httpConfig = &httpConf
+	}
 
 	// update
 	if httpConf.EnableHttp {
@@ -407,19 +437,23 @@ func (a *UdpAC) updateHttpConfig(httpConf HttpConfig) (err error) {
 		if a.httpServer == nil || !a.httpServer.IsRunning() {
 			if a.httpServer != nil {
 				// stop old http server
-				go a.httpServer.Stop()
+				a.httpServer.Stop()
 			}
 			hs := &HttpAC{}
 			a.httpServer = hs
 			err = hs.Start(a, &httpConf)
 			if err != nil {
+				a.setHTTPListenerStatus(nil, "failed")
+				a.httpConfig = &httpConf
+				log.Critical("configured AC HTTP listener is unavailable; UDP and network protection remain active and plaintext fallback is disabled: %v", err)
 				return err
 			}
 		}
 	} else {
+		a.setHTTPListenerStatus(nil, "disabled")
 		// stop http server
-		if a.httpServer != nil && a.httpServer.IsRunning() {
-			go a.httpServer.Stop()
+		if a.httpServer != nil {
+			a.httpServer.Stop()
 			a.httpServer = nil
 		}
 	}
@@ -618,7 +652,9 @@ func (a *UdpAC) updateEtcdConfig(content []byte, baseLoad bool) (err error) {
 		_ = a.updateBaseConfig(acEtcdConfig.BaseConfig)
 	}
 
-	_ = a.updateHttpConfig(acEtcdConfig.HttpConfig)
+	if httpErr := a.updateHttpConfig(acEtcdConfig.HttpConfig); httpErr != nil {
+		log.Error("remote HTTP config was not applied: %v", httpErr)
+	}
 	expanded, expandErr := normalizeAndExpand(acEtcdConfig.Servers)
 	if expandErr != nil {
 		// baseLoad==false is the initial load (loadRemoteConfig); ==true is

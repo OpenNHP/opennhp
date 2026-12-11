@@ -59,10 +59,14 @@ type UdpAC struct {
 	// a fresh UDP connection, where per-connection timestamp state is empty.
 	aopReplay *aopReplayCache
 
-	device     *core.Device
-	httpServer *HttpAC
-	wg         sync.WaitGroup
-	running    atomic.Bool
+	device           *core.Device
+	httpServer       *HttpAC
+	httpConfigMu     sync.Mutex // serialize local and remote HTTP config reloads
+	httpConfigClosed bool       // guarded by httpConfigMu; blocks late watcher callbacks on Stop
+	// disabled, running, or failed; independent of UDP liveness.
+	httpListenerState atomic.Value // httpListenerHealth
+	wg                sync.WaitGroup
+	running           atomic.Bool
 
 	startTime       time.Time
 	metrics         *acMetrics
@@ -327,13 +331,14 @@ func (a *UdpAC) Start(dirPath string, logLevel int) (err error) {
 	// the daemon is coming up. StartEndpoint returns (nil,nil) when disabled.
 	a.healthy.Store(true)
 	ep, mErr := metrics.StartEndpoint(a.config.Metrics, metrics.EndpointOptions{
-		Registry:      a.metrics.registry,
-		Uptime:        func() time.Duration { return time.Since(a.startTime) },
-		IsRunning:     a.healthy.Load,
-		DefaultPort:   defaultACMetricsPort,
-		OnListening:   func(addr string) { log.Info("[Metrics] endpoint listening on http://%s (/metrics, /healthz)", addr) },
-		OnServeError:  func(e error) { log.Error("[Metrics] endpoint stopped unexpectedly: %v", e) },
-		OnRenderError: func(e error) { log.Error("[Metrics] failed to render exposition: %v", e) },
+		Registry:           a.metrics.registry,
+		Uptime:             func() time.Duration { return time.Since(a.startTime) },
+		IsRunning:          a.healthy.Load,
+		HTTPListenerStatus: a.httpListenerStatus,
+		DefaultPort:        defaultACMetricsPort,
+		OnListening:        func(addr string) { log.Info("[Metrics] endpoint listening on http://%s (/metrics, /healthz)", addr) },
+		OnServeError:       func(e error) { log.Error("[Metrics] endpoint stopped unexpectedly: %v", e) },
+		OnRenderError:      func(e error) { log.Error("[Metrics] failed to render exposition: %v", e) },
 		OnInsecureBind: func(ip string) {
 			log.Critical("[Metrics] ListenIp %s is not loopback — /metrics and /healthz will be reachable off-host, unauthenticated, and self-identifying via the nhp_ac_* series", ip)
 		},
@@ -375,8 +380,14 @@ func (ac *UdpAC) Stop() {
 	if ac.etcdConn != nil {
 		ac.etcdConn.Close()
 	}
-	ac.device.Stop()
 	ac.StopConfigWatch()
+	ac.httpConfigMu.Lock()
+	ac.httpConfigClosed = true
+	if ac.httpServer != nil {
+		ac.httpServer.Stop()
+	}
+	ac.httpConfigMu.Unlock()
+	ac.device.Stop()
 	ac.wg.Wait()
 	close(ac.sendMsgCh)
 	close(ac.signals.serverMapUpdated)
@@ -395,6 +406,34 @@ func (ac *UdpAC) Stop() {
 
 func (a *UdpAC) IsRunning() bool {
 	return a.running.Load()
+}
+
+func (a *UdpAC) httpListenerStatus() string {
+	if state := a.httpListenerState.Load(); state != nil {
+		return state.(httpListenerHealth).status
+	}
+	return "disabled"
+}
+
+type httpListenerHealth struct {
+	owner  *HttpAC
+	status string
+}
+
+func (a *UdpAC) setHTTPListenerStatus(owner *HttpAC, status string) {
+	a.httpListenerState.Store(httpListenerHealth{owner: owner, status: status})
+}
+
+func (a *UdpAC) markHTTPListenerFailed(owner *HttpAC) bool {
+	value := a.httpListenerState.Load()
+	if value == nil {
+		return false
+	}
+	old := value.(httpListenerHealth)
+	if old.owner == owner && old.status == "running" {
+		return a.httpListenerState.CompareAndSwap(old, httpListenerHealth{owner: owner, status: "failed"})
+	}
+	return false
 }
 
 func (a *UdpAC) newConnection(addr *net.UDPAddr) (conn *UdpConn) {

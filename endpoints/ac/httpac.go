@@ -2,11 +2,13 @@ package ac
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -18,15 +20,20 @@ import (
 	"github.com/OpenNHP/opennhp/nhp/log"
 )
 
+var errTLSCertificate = errors.New("TLS enabled but certificate configuration is unusable")
+
 type HttpAC struct {
 	id         string
 	ua         *UdpAC
 	httpServer *http.Server
 	ginEngine  *gin.Engine
 	listenAddr *net.TCPAddr
+	listener   net.Listener
 
-	wg      sync.WaitGroup
-	running atomic.Bool
+	wg         sync.WaitGroup
+	running    atomic.Bool
+	stopOnce   sync.Once
+	tlsEnabled bool
 
 	// signals
 	signals struct {
@@ -37,11 +44,9 @@ type HttpAC struct {
 // Note HttpServer must be started after starting UdpAC, when log and config have been setup
 func (hs *HttpAC) Start(uac *UdpAC, hc *HttpConfig) error {
 	hs.id = time.Now().Format("2006-01-02 15:04:05")
-	log.Info("==================================================")
-	log.Info("===  HttpServer (%s) started  ===", hs.id)
-	log.Info("==================================================")
 
 	hs.ua = uac
+	hs.tlsEnabled = hc.EnableTLS
 
 	port := hc.HttpListenPort
 	if hc.HttpListenPort == 0 {
@@ -51,6 +56,16 @@ func (hs *HttpAC) Start(uac *UdpAC, hc *HttpConfig) error {
 	hs.listenAddr = &net.TCPAddr{
 		IP:   net.IPv4(127, 0, 0, 1),
 		Port: port,
+	}
+	var pair tls.Certificate
+	if hc.EnableTLS {
+		certFilePath := filepath.Join(ExeDirPath, hc.TLSCertFile)
+		keyFilePath := filepath.Join(ExeDirPath, hc.TLSKeyFile)
+		var err error
+		pair, err = tls.LoadX509KeyPair(certFilePath, keyFilePath)
+		if err != nil {
+			return fmt.Errorf("%w: %w", errTLSCertificate, err)
+		}
 	}
 
 	hs.signals.stop = make(chan struct{})
@@ -69,38 +84,45 @@ func (hs *HttpAC) Start(uac *UdpAC, hc *HttpConfig) error {
 		WriteTimeout: 4000 * time.Millisecond,
 		IdleTimeout:  5000 * time.Millisecond,
 	}
+	if hc.EnableTLS {
+		hs.httpServer.TLSConfig = &tls.Config{Certificates: []tls.Certificate{pair}}
+	}
+	listener, err := net.Listen("tcp", hs.httpServer.Addr)
+	if err != nil {
+		return fmt.Errorf("AC HTTP listener bind: %w", err)
+	}
+	hs.listenAddr = listener.Addr().(*net.TCPAddr)
+	hs.listener = listener
+	log.Info("==================================================")
+	log.Info("===  HttpServer (%s) started  ===", hs.id)
+	log.Info("==================================================")
 
 	// Set before either listener starts: the HTTPS branch returns early, and
 	// Stop does nothing while running is false.
-	hs.running.Store(true)
 	hs.wg.Add(1)
+	hs.running.Store(true)
+	uac.setHTTPListenerStatus(hs, "running")
 	if hc.EnableTLS {
-		certFilePath := filepath.Join(ExeDirPath, hc.TLSCertFile)
-		keyFilePath := filepath.Join(ExeDirPath, hc.TLSKeyFile)
-		_, err1 := os.Stat(certFilePath)
-		_, err2 := os.Stat(keyFilePath)
-		if err1 == nil && err2 == nil {
-			go func() {
-				defer hs.wg.Done()
-				log.Info("Listening https on %s", hs.listenAddr.String())
-				var err = hs.httpServer.ListenAndServeTLS(certFilePath, keyFilePath)
-				if err != nil && err != http.ErrServerClosed {
-					log.Error("https server close error: %v\n", err)
-					//panic(err)
-				}
-			}()
+		go func() {
+			defer hs.wg.Done()
+			defer listener.Close() // ServeTLS can fail before Serve takes ownership.
+			log.Info("Listening https on %s", hs.listenAddr.String())
+			var err = hs.httpServer.ServeTLS(listener, "", "")
+			if err != nil && err != http.ErrServerClosed {
+				hs.listenerFailed(err)
+			}
+		}()
 
-			return nil
-		}
+		return nil
 	}
 
 	go func() {
 		defer hs.wg.Done()
+		defer listener.Close()
 		log.Info("Listening http on %s", hs.listenAddr.String())
-		var err = hs.httpServer.ListenAndServe()
+		var err = hs.httpServer.Serve(listener)
 		if err != nil && err != http.ErrServerClosed {
-			log.Error("http server close error: %v\n", err)
-			//panic(err)
+			hs.listenerFailed(err)
 		}
 	}()
 
@@ -112,26 +134,35 @@ func (hs *HttpAC) Start(uac *UdpAC, hc *HttpConfig) error {
 // waiting for all goroutines to finish, and logging a message indicating
 // that the HttpServer has been stopped.
 func (hs *HttpAC) Stop() {
-	if !hs.running.Load() {
-		// already stopped, do nothing
-		return
-	}
-
-	hs.running.Store(false)
-	close(hs.signals.stop)
-	ctx, cancel := context.WithTimeout(context.Background(), 5500*time.Millisecond)
-	_ = hs.httpServer.Shutdown(ctx)
-
-	hs.wg.Wait()
-	cancel()
-	cancel = nil
-	log.Info("==================================================")
-	log.Info("===  HttpServer (%s) stopped  ===", hs.id)
-	log.Info("==================================================")
+	hs.stopOnce.Do(func() {
+		hs.running.Store(false)
+		if hs.signals.stop != nil {
+			close(hs.signals.stop)
+		}
+		if hs.httpServer != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5500*time.Millisecond)
+			if err := hs.httpServer.Shutdown(ctx); err != nil {
+				log.Warning("AC HTTP listener graceful shutdown: %v; closing remaining connections", err)
+				_ = hs.httpServer.Close()
+			}
+			cancel()
+		}
+		if hs.listener != nil {
+			_ = hs.listener.Close()
+		}
+		hs.wg.Wait()
+	})
 }
 
 func (hs *HttpAC) IsRunning() bool {
 	return hs.running.Load()
+}
+
+func (hs *HttpAC) listenerFailed(err error) {
+	hs.running.Store(false)
+	if hs.ua.markHTTPListenerFailed(hs) {
+		log.Critical("AC HTTP listener failed and is unavailable; UDP and network protection remain active. The next http config reload will retry: %v", err)
+	}
 }
 
 // init gin engine. Must be called at initialization

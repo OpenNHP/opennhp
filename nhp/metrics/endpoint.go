@@ -33,6 +33,9 @@ type EndpointOptions struct {
 	// it reports false, so the endpoint is usable as a real container
 	// liveness/readiness probe rather than staying green through shutdown.
 	IsRunning func() bool
+	// HTTPListenerStatus reports the separately configured HTTP listener as
+	// disabled, running, or failed without changing the daemon liveness code.
+	HTTPListenerStatus func() string
 	// DefaultPort is used when Config.ListenPort is 0. Each daemon passes its
 	// own so a host running several daemons does not collide on one port.
 	DefaultPort int
@@ -128,7 +131,11 @@ func StartEndpoint(cfg Config, opts EndpointOptions) (*Endpoint, error) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(code)
-		_ = json.NewEncoder(w).Encode(map[string]any{"status": status, "uptime_s": up})
+		body := map[string]any{"status": status, "uptime_s": up}
+		if opts.HTTPListenerStatus != nil {
+			body["http_listener"] = opts.HTTPListenerStatus()
+		}
+		_ = json.NewEncoder(w).Encode(body)
 	})
 
 	srv := &http.Server{

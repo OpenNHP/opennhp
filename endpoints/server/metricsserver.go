@@ -118,8 +118,9 @@ func (ms *metricsServer) handleHealthz(w http.ResponseWriter, r *http.Request) {
 		status, code = "stopping", http.StatusServiceUnavailable
 	}
 	body := map[string]any{
-		"status":   status,
-		"uptime_s": int64(time.Since(ms.us.startTime).Seconds()),
+		"status":        status,
+		"uptime_s":      int64(time.Since(ms.us.startTime).Seconds()),
+		"http_listener": ms.us.httpListenerStatus(),
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)

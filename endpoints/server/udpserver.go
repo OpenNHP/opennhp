@@ -55,10 +55,14 @@ type UdpServer struct {
 	localIp       string
 	localMac      string
 
-	device     *core.Device
-	httpServer *HttpServer
-	wg         sync.WaitGroup
-	running    atomic.Bool
+	device           *core.Device
+	httpServer       *HttpServer
+	httpConfigMu     sync.Mutex // serialize local and remote HTTP config reloads
+	httpConfigClosed bool       // guarded by httpConfigMu; blocks late watcher callbacks on Stop
+	// disabled, running, or failed; independent of UDP liveness.
+	httpListenerState atomic.Value // httpListenerHealth
+	wg                sync.WaitGroup
+	running           atomic.Bool
 	// healthy gates /healthz: set true just before the metrics endpoint
 	// starts (so a probe in the startup window is not told "stopping") and
 	// false at the top of Stop.
@@ -784,17 +788,20 @@ func (s *UdpServer) Stop() {
 	if s.etcdConn != nil {
 		s.etcdConn.Close()
 	}
+	s.StopConfigWatch()
 	// stop http server first
+	s.httpConfigMu.Lock()
+	s.httpConfigClosed = true
 	if s.httpServer != nil {
 		s.httpServer.Stop()
 	}
+	s.httpConfigMu.Unlock()
 	if s.metricsServer != nil {
 		s.metricsServer.stop()
 	}
 	close(s.signals.stop)
 	s.listenConn.Close()
 	s.device.Stop()
-	s.StopConfigWatch()
 	s.wg.Wait()
 	close(s.sendMsgCh)
 	s.ClosePlugins()
@@ -850,6 +857,41 @@ func (s *UdpServer) GetHttpTLSStatus() string {
 
 func (s *UdpServer) IsRunning() bool {
 	return s.running.Load()
+}
+
+func (s *UdpServer) httpListenerStatus() string {
+	if state := s.httpListenerState.Load(); state != nil {
+		return state.(httpListenerHealth).status
+	}
+	return "disabled"
+}
+
+// The owner makes an old Serve goroutine unable to report failure after its
+// replacement has started or the listener was intentionally disabled.
+type httpListenerHealth struct {
+	owner  *HttpServer
+	status string
+}
+
+func (s *UdpServer) setHTTPListenerStatus(owner *HttpServer, status string) {
+	s.httpListenerState.Store(httpListenerHealth{owner: owner, status: status})
+}
+
+func (s *UdpServer) markHTTPListenerFailed(owner *HttpServer) bool {
+	value := s.httpListenerState.Load()
+	if value == nil {
+		return false
+	}
+	old := value.(httpListenerHealth)
+	if old.owner == owner && old.status == "running" {
+		return s.httpListenerState.CompareAndSwap(old, httpListenerHealth{owner: owner, status: "failed"})
+	}
+	return false
+}
+
+// GetHTTPListenerStatus reports the listener independently of UDP liveness.
+func (s *UdpServer) GetHTTPListenerStatus() string {
+	return s.httpListenerStatus()
 }
 
 func (s *UdpServer) SendPacket(pkt *core.Packet, conn *UdpConn) (n int, err error) {

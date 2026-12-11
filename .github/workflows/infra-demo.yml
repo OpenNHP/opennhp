@@ -28,6 +28,10 @@ on:
         description: 'Retain plans containing the FULL opennhp/demo secret in private, versioned, KMS-encrypted storage with automatic expiry. Secret-reader authorization required.'
         type: boolean
         default: false
+      replace_relay:
+        description: 'Review only. The workflow cannot apply a Relay replacement. Requires private plan retention and the current server and AC port policy.'
+        type: boolean
+        default: false
       reviewed_plan:
         description: 'Apply this reviewed private plan reference JSON (run, attempt, version, sha256), without re-planning. Use the same source ref and port inputs.'
         type: string
@@ -87,9 +91,18 @@ jobs:
         env:
           REVIEWED_PLAN: ${{ inputs.reviewed_plan }}
           SYNC_CA: ${{ inputs.sync_stealth_ca }}
+          REPLACE_RELAY: ${{ inputs.replace_relay }}
+          RETAIN_PLAN: ${{ inputs.retain_plan }}
         run: |
           if [ -n "$REVIEWED_PLAN" ] && { [ "$TF_ACTION" != apply ] || [ "$SYNC_CA" = true ]; }; then
             echo '::error::A reviewed plan requires apply and cannot change CA custody.'
+            exit 1
+          fi
+          if [ "$REPLACE_RELAY" = true ] && {
+            [ "$TF_ACTION" != plan ] || [ "$RETAIN_PLAN" != true ] || [ -n "$REVIEWED_PLAN" ] ||
+              [ "$SYNC_CA" = true ];
+          }; then
+            echo '::error::Relay replacement requires a retained plan and no CA change.'
             exit 1
           fi
 
@@ -303,7 +316,22 @@ jobs:
         run: |
           terraform plan \
             ${{ env.TF_ACTION == 'destroy' && '-destroy' || '' }} \
+            ${{ inputs.replace_relay && '-replace=aws_instance.relay' || '' }} \
             -out=tfplan
+
+      - name: Hold apply if the plan deletes the Relay
+        if: env.TF_ACTION == 'apply'
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          set -euo pipefail
+          if ! terraform show -json tfplan | jq -e '
+            all(.resource_changes[];
+              .address != "aws_instance.relay" or
+              (.change.actions | index("delete") | not))
+          ' >/dev/null; then
+            echo "::error::Relay apply requires verified data recovery and SSH continuity. See terraform/demo/RUNBOOK.md."
+            exit 1
+          fi
 
       # An apply that creates a DNS record and then fails before the provider
       # records its id leaves the record in Cloudflare and out of the state:
@@ -398,6 +426,21 @@ jobs:
           if [ "$open_all_ac" = "true" ] && [ "$ac_touched" != "0" ]; then
             echo "::error::ac_open_all_ports=true while aws_instance.ac is created or replaced in this plan."
             echo "Untick open_ac_all_ports for this run, apply, run deploy-demo-v2, confirm the AC's XDP filter is attached, then re-run with it ticked." >&2
+            exit 1
+          fi
+
+      - name: Require a Relay-only replacement plan
+        if: env.TF_ACTION == 'plan' && inputs.replace_relay
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          set -euo pipefail
+          if ! terraform show -json tfplan | jq -e '
+            [.resource_changes[] | select(.mode == "managed" and .change.actions != ["no-op"])] as $changes
+            | any($changes[]; .address == "aws_instance.relay" and
+                ((.change.actions | sort) == ["create", "delete"]))
+              and all($changes[]; .address == "aws_instance.relay" or .address == "aws_eip_association.relay")
+          ' >/dev/null; then
+            echo '::error::Expected a Relay replacement with no other managed resource changes beyond its EIP association.'
             exit 1
           fi
 

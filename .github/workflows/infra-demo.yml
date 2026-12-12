@@ -33,7 +33,7 @@ on:
         type: boolean
         default: false
       relay_maintenance:
-        description: 'Apply an exact reviewed Relay replacement plan during an approved outage after verifying backup, restore and SSH recovery.'
+        description: 'Apply an exact reviewed Relay replacement plan during an approved outage after verifying backup, restore and SSH recovery. See terraform/demo/RUNBOOK.md.'
         required: false
         type: boolean
         default: false
@@ -457,7 +457,7 @@ jobs:
           if ! terraform show -json tfplan | jq -e '
             [.resource_changes[] | select(.mode == "managed" and .change.actions != ["no-op"])] as $changes
             | any($changes[]; .address == "aws_instance.relay" and
-                ((.change.actions | sort) == ["create", "delete"]))
+                (.change.actions == ["delete", "create"]))
               and all($changes[]; .address == "aws_instance.relay" or .address == "aws_eip_association.relay")
           ' >/dev/null; then
             echo '::error::Expected a Relay replacement with no other managed resource changes beyond its EIP association.'
@@ -570,22 +570,33 @@ jobs:
           echo "$SECRETS" | jq -r '.ssh_deploy_private_key' > "$SSH_KEY_TMP"
           chmod 600 "$SSH_KEY_TMP"
 
-          echo "Waiting for relay to be reachable..."
-          RELAY_HOST_KEYS=""
-          for i in $(seq 1 30); do
-            if RELAY_HOST_KEYS=$(ssh-keyscan -T 5 "$RELAY_IP" 2>/dev/null) && [ -n "$RELAY_HOST_KEYS" ]; then
-              echo "Host keys obtained from relay $RELAY_IP"
-              break
+          # Only bootstrap a Relay key when the stack has no stored SSH trust.
+          STORED_HOST_KEYS=$(jq -r '.ssh_host_keys // empty' <<< "$SECRETS")
+          if [ -n "$STORED_HOST_KEYS" ]; then
+            RELAY_HOST_KEYS=$(awk -v relay="$RELAY_IP" '$1 == relay' <<< "$STORED_HOST_KEYS")
+            if [ -z "$RELAY_HOST_KEYS" ]; then
+              echo "::error::Missing pinned Relay key. Verify it through a trusted AWS channel before updating SSH trust."
+              exit 1
             fi
-            echo "  Attempt $i/30 - waiting 10s..."
-            sleep 10
-          done
-          if [ -z "$RELAY_HOST_KEYS" ]; then
-            echo "ERROR: Could not obtain relay host keys after 30 attempts."
-            echo "deploy-demo-v2 requires ssh_host_keys to be present in opennhp/demo;"
-            echo "failing here so the operator re-runs infra-demo apply rather than"
-            echo "discovering the missing field on the next deploy."
-            exit 1
+          else
+            echo "Waiting for relay to be reachable..."
+            RELAY_HOST_KEYS=""
+            for i in $(seq 1 30); do
+              if RELAY_HOST_KEYS=$(ssh-keyscan -T 5 "$RELAY_IP" 2>/dev/null) && [ -n "$RELAY_HOST_KEYS" ]; then
+                echo "Host keys obtained from relay $RELAY_IP"
+                break
+              fi
+              echo "  Attempt $i/30 - waiting 10s..."
+              sleep 10
+            done
+            if [ -z "$RELAY_HOST_KEYS" ]; then
+              echo "ERROR: Could not obtain relay host keys after 30 attempts."
+              echo "deploy-demo-v2 requires ssh_host_keys to be present in opennhp/demo;"
+              echo "failing here so the operator re-runs infra-demo apply rather than"
+              echo "discovering the missing field on the next deploy."
+              exit 1
+            fi
+
           fi
 
           # Trust the relay for the jump, then ssh-keyscan the private hosts
@@ -615,7 +626,7 @@ jobs:
           AC_HOST_KEYS=$(scan_via_relay "$AC_PRIV" || true)
 
           if [ -z "$SERVER_HOST_KEYS" ] || [ -z "$AC_HOST_KEYS" ]; then
-            echo "ERROR: Failed to scan host keys for one or more hosts:"
+            echo "ERROR: Relay SSH trust or a private host key scan failed. Verify the pinned Relay key before retrying."
             echo "  server ($SERVER_PRIV), ac ($AC_PRIV)"
             exit 1
           fi

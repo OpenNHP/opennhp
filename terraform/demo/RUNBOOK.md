@@ -1676,7 +1676,9 @@ Changing the AMI is now an explicit act, one host at a time:
    `replace_relay` and `retain_plan`, using the current server and AC port inputs.
    Review the full saved binary and JSON. The only managed changes permitted
    are replacement of the Relay and its EIP association. Retained plans contain
-   deployment secrets. Use the existing private plan storage.
+   deployment secrets. Use the existing private plan storage. The separate
+   destroy action is outside this guard. Keep it on hold while live data
+   requires this recovery proof.
 2. Before replacement, save an encrypted backup and verify a restore of the
    Relay's `~/xdpstats` (including raw data, facts, state and counter snapshots),
    `/var/www/stats` and the Let's Encrypt lineage. Check that published history

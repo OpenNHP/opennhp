@@ -23,6 +23,13 @@ DbId = "device-0"
 OrganizationId = "opennhp.org"
 LogLevel = 4
 
+# Storage uploads default to HTTPS with normal certificate verification.
+# Set StorageUploadScheme = "http" only for an intentional plaintext deployment.
+# For a private CA, set StorageTLSCAFile to a PEM file (relative to nhp-db's directory).
+# Changes to these settings require a restart.
+StorageUploadScheme = "https"
+# StorageTLSCAFile = "etc/storage-ca.pem"
+
 # [Metrics]: optional Prometheus /metrics + JSON /healthz endpoint.
 #   Enabled: off by default. When true, a separate HTTP listener is started.
 #   ListenIp: bind address. Empty defaults to 127.0.0.1 so telemetry is not

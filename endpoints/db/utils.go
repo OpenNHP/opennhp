@@ -2,6 +2,8 @@ package db
 
 import (
 	"bytes"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -234,15 +236,59 @@ func (a *UdpDevice) UploadFileToNHPServer(filePath string) (string, error) {
 	if serverPeer == nil {
 		return "", fmt.Errorf("no nhp-server configured")
 	}
-	httpHost := fmt.Sprintf("http://%s/", serverPeer.Host())
-	testReq, err := http.Get(httpHost) //nolint:gosec // G107: URL constructed from configured server peer
-	if err != nil {
-		return "", err
+	scheme := ""
+	caFile := ""
+	if a.config != nil {
+		if a.config.StorageUploadScheme != "" {
+			scheme = a.config.StorageUploadScheme
+		}
+		caFile = a.config.StorageTLSCAFile
 	}
-	_ = testReq.Body.Close()
-
-	if testReq.StatusCode == http.StatusBadRequest {
-		httpHost = fmt.Sprintf("https://%s/", serverPeer.Host())
+	if scheme != "" && scheme != "https" && scheme != "http" {
+		return "", fmt.Errorf("invalid storage upload scheme %q: use https or http", scheme)
+	}
+	if scheme != "https" && caFile != "" {
+		return "", fmt.Errorf("StorageTLSCAFile requires HTTPS storage uploads")
+	}
+	// An absent setting retains the old probe-based selection so existing
+	// deployments continue to work. Only explicit HTTPS is downgrade-safe.
+	if scheme == "" {
+		probeURL := fmt.Sprintf("http://%s/", serverPeer.Host())
+		probeResponse, err := http.Get(probeURL) //nolint:gosec // G107: configured server peer
+		if err != nil {
+			return "", err
+		}
+		_ = probeResponse.Body.Close()
+		scheme = "http"
+		if probeResponse.StatusCode == http.StatusBadRequest {
+			scheme = "https"
+		}
+	}
+	httpHost := fmt.Sprintf("%s://%s/", scheme, serverPeer.Host())
+	client := &http.Client{
+		Timeout: 120 * time.Minute,
+	}
+	if a.config != nil && a.config.StorageUploadScheme != "" {
+		client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+	}
+	if caFile != "" {
+		roots, err := x509.SystemCertPool()
+		if err != nil {
+			return "", fmt.Errorf("load system CAs for storage upload: %w", err)
+		}
+		pem, err := os.ReadFile(filepath.Join(ExeDirPath, caFile))
+		if err != nil {
+			return "", fmt.Errorf("load storage TLS CA file: %w", err)
+		}
+		if !roots.AppendCertsFromPEM(pem) {
+			return "", fmt.Errorf("storage TLS CA file contains no certificates")
+		}
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.TLSClientConfig = &tls.Config{RootCAs: roots}
+		client.Transport = transport
+		defer transport.CloseIdleConnections()
 	}
 
 	file, err := os.Open(filePath)
@@ -299,13 +345,9 @@ func (a *UdpDevice) UploadFileToNHPServer(filePath string) (string, error) {
 		return "", fmt.Errorf("could not sign upload request: %v", signErr)
 	}
 
-	client := &http.Client{
-		Timeout: 120 * time.Minute,
-	}
-
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("could not send https request: %v", err)
+		return "", fmt.Errorf("could not send storage upload request: %w", err)
 	}
 	defer resp.Body.Close()
 

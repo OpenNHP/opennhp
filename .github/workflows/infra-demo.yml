@@ -58,6 +58,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  TF_VAR_stage_relay_candidate: ${{ vars.STAGE_RELAY_CANDIDATE == 'true' }}
   TF_VAR_packet_stats_bucket: ${{ vars.PACKET_STATS_BUCKET }}
   AWS_REGION: us-east-2
   TF_WORKING_DIR: terraform/demo
@@ -333,6 +334,18 @@ jobs:
             exit 1
           fi
 
+      - name: Require a reviewed creation-only Relay candidate plan
+        id: relay_candidate
+        if: env.TF_ACTION == 'apply'
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        env:
+          REVIEWED_PLAN: ${{ inputs.reviewed_plan }}
+        run: |
+          set -euo pipefail
+          staging=$(terraform show -json tfplan | jq -er --arg reviewed "$REVIEWED_PLAN" -f \
+            "$GITHUB_WORKSPACE/deploy/scripts/check-demo-relay-candidate.jq")
+          echo "staging=$staging" >> "$GITHUB_OUTPUT"
+
       # An apply that creates a DNS record and then fails before the provider
       # records its id leaves the record in Cloudflare and out of the state:
       # the next plan tries to create that record again, and the provider
@@ -528,7 +541,7 @@ jobs:
           terraform output -json | jq -r 'to_entries[] | select(.value.sensitive | not) | "**\(.key)**: \(.value.value)"'
 
       - name: Scan SSH host keys from all hosts
-        if: env.TF_ACTION == 'apply'
+        if: env.TF_ACTION == 'apply' && steps.relay_candidate.outputs.staging != 'staging'
         working-directory: ${{ env.TF_WORKING_DIR }}
         run: |
           # The relay is public; the cluster 1 server/ac hosts are only

@@ -29,7 +29,12 @@ on:
         type: boolean
         default: false
       replace_relay:
-        description: 'Review only. The workflow cannot apply a Relay replacement. Requires private plan retention and the current server and AC port policy.'
+        description: 'Plan a Relay replacement with downtime. Requires private plan retention and the current server and AC port policy.'
+        type: boolean
+        default: false
+      relay_maintenance:
+        description: 'Apply an exact reviewed Relay replacement plan during an approved outage after verifying backup, restore and SSH recovery.'
+        required: false
         type: boolean
         default: false
       reviewed_plan:
@@ -58,7 +63,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  TF_VAR_stage_relay_candidate: ${{ vars.STAGE_RELAY_CANDIDATE == 'true' }}
   TF_VAR_packet_stats_bucket: ${{ vars.PACKET_STATS_BUCKET }}
   AWS_REGION: us-east-2
   TF_WORKING_DIR: terraform/demo
@@ -91,12 +95,17 @@ jobs:
       - name: Validate reviewed plan request
         env:
           REVIEWED_PLAN: ${{ inputs.reviewed_plan }}
+          RELAY_MAINTENANCE: ${{ inputs.relay_maintenance }}
           SYNC_CA: ${{ inputs.sync_stealth_ca }}
           REPLACE_RELAY: ${{ inputs.replace_relay }}
           RETAIN_PLAN: ${{ inputs.retain_plan }}
         run: |
           if [ -n "$REVIEWED_PLAN" ] && { [ "$TF_ACTION" != apply ] || [ "$SYNC_CA" = true ]; }; then
             echo '::error::A reviewed plan requires apply and cannot change CA custody.'
+            exit 1
+          fi
+          if [ "$RELAY_MAINTENANCE" = true ] && { [ "$TF_ACTION" != apply ] || [ -z "$REVIEWED_PLAN" ]; }; then
+            echo '::error::Relay maintenance requires an exact reviewed plan.'
             exit 1
           fi
           if [ "$REPLACE_RELAY" = true ] && {
@@ -320,31 +329,29 @@ jobs:
             ${{ inputs.replace_relay && '-replace=aws_instance.relay' || '' }} \
             -out=tfplan
 
-      - name: Hold apply if the plan deletes the Relay
-        if: env.TF_ACTION == 'apply'
-        working-directory: ${{ env.TF_WORKING_DIR }}
-        run: |
-          set -euo pipefail
-          if ! terraform show -json tfplan | jq -e '
-            all(.resource_changes[];
-              .address != "aws_instance.relay" or
-              (.change.actions | index("delete") | not))
-          ' >/dev/null; then
-            echo "::error::Relay apply requires verified data recovery and SSH continuity. See terraform/demo/RUNBOOK.md."
-            exit 1
-          fi
-
-      - name: Require a reviewed creation-only Relay candidate plan
-        id: relay_candidate
+      - name: Require explicit maintenance for a reviewed Relay replacement
         if: env.TF_ACTION == 'apply'
         working-directory: ${{ env.TF_WORKING_DIR }}
         env:
-          REVIEWED_PLAN: ${{ inputs.reviewed_plan }}
+          RELAY_MAINTENANCE: ${{ inputs.relay_maintenance }}
         run: |
           set -euo pipefail
-          staging=$(terraform show -json tfplan | jq -er --arg reviewed "$REVIEWED_PLAN" -f \
-            "$GITHUB_WORKSPACE/deploy/scripts/check-demo-relay-candidate.jq")
-          echo "staging=$staging" >> "$GITHUB_OUTPUT"
+          if ! terraform show -json tfplan | jq -e --arg maintenance "$RELAY_MAINTENANCE" '
+            [.resource_changes[] | select(.mode == "managed" and .change.actions != ["no-op"])] as $changes
+            | if $maintenance == "true" then
+                any($changes[]; .address == "aws_instance.relay" and
+                  .change.actions == ["delete", "create"])
+                and all($changes[]; .address == "aws_instance.relay" or
+                  (.address == "aws_eip_association.relay" and
+                    (.change.actions | sort) == ["create", "delete"]))
+              else
+                all($changes[]; .address != "aws_instance.relay" or
+                  (.change.actions | index("delete") | not))
+              end
+          ' >/dev/null; then
+            echo '::error::Relay replacement requires a reviewed Relay-only plan and verified recovery. See terraform/demo/RUNBOOK.md.'
+            exit 1
+          fi
 
       # An apply that creates a DNS record and then fails before the provider
       # records its id leaves the record in Cloudflare and out of the state:
@@ -541,7 +548,7 @@ jobs:
           terraform output -json | jq -r 'to_entries[] | select(.value.sensitive | not) | "**\(.key)**: \(.value.value)"'
 
       - name: Scan SSH host keys from all hosts
-        if: env.TF_ACTION == 'apply' && steps.relay_candidate.outputs.staging != 'staging'
+        if: env.TF_ACTION == 'apply' && !inputs.relay_maintenance
         working-directory: ${{ env.TF_WORKING_DIR }}
         run: |
           # The relay is public; the cluster 1 server/ac hosts are only

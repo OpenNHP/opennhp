@@ -1693,6 +1693,39 @@ Changing the AMI is now an explicit act, one host at a time:
    AWS channel before updating the stored SSH trust. Verify Relay, Server and
    AC SSH, the collector's restricted SSH access, Relay service and HTTPS,
    statistics publication, and the running kernel and CVE controls.
+   Before another infrastructure apply or deploy, update the Relay key as
+   follows. Pause other writers to the demo secret during this update.
+
+   1. Get the replacement instance ID and confirm that it owns the Relay EIP.
+      Read the ED25519 host-key fingerprint from EC2 console output for that
+      instance. If the console has no fingerprint, use an authenticated EC2
+      management channel. Stop if neither channel can verify the key.
+   2. Run `ssh-keyscan -t ed25519 "$RELAY_IP" > "$verified_key"` and compare
+      `ssh-keygen -lf "$verified_key"` with the trusted fingerprint. Stop on
+      mismatch. Use a private directory for these files.
+   3. From the demo AWS account, run the following with `RELAY_IP` set to
+      the verified EIP and `verified_key` set to the verified key file. It
+      changes only the Relay entry and preserves the existing server and AC keys.
+
+      ```bash
+      (
+        set -euo pipefail
+        umask 077
+        work=$(mktemp -d)
+        trap 'rm -rf "$work"' EXIT
+        aws secretsmanager get-secret-value --region us-east-2 \
+          --secret-id opennhp/demo --query SecretString --output text > "$work/current.json"
+        jq --arg ip "$RELAY_IP" --rawfile key "$verified_key" '
+          ($key | rtrimstr("\n")) as $relay
+          | if ($relay | split(" ") | .[0]) != $ip then error("Wrong Relay address")
+            else .ssh_host_keys |= (split("\n") | map(select(length > 0 and
+              (split(" ") | .[0]) != $ip)) + [$relay] | join("\n")) end
+        ' "$work/current.json" > "$work/updated.json"
+        aws secretsmanager put-secret-value --region us-east-2 \
+          --secret-id opennhp/demo --secret-string "file://$work/updated.json" >/dev/null
+      )
+      ```
+
 4. For this AMI rollout, keep the AC and server replacements on hold
    until Relay recovery and SSH access pass. After that, replace and re-deploy
    the AC, then the server. Re-associate the server EIP and check the whitelist

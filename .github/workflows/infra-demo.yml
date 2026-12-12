@@ -592,8 +592,7 @@ jobs:
             if [ -z "$RELAY_HOST_KEYS" ]; then
               echo "ERROR: Could not obtain relay host keys after 30 attempts."
               echo "deploy-demo-v2 requires ssh_host_keys to be present in opennhp/demo;"
-              echo "failing here so the operator re-runs infra-demo apply rather than"
-              echo "discovering the missing field on the next deploy."
+              echo "Complete initial SSH trust setup before running deploy-demo-v2."
               exit 1
             fi
 
@@ -607,6 +606,12 @@ jobs:
           echo "$RELAY_HOST_KEYS" > "$RELAY_KNOWN"
 
           SSH_OPTS="-i $SSH_KEY_TMP -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RELAY_KNOWN -o BatchMode=yes"
+          if [ -n "$STORED_HOST_KEYS" ] && ! ssh -i "$SSH_KEY_TMP" \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RELAY_KNOWN" \
+            -o BatchMode=yes -o ConnectTimeout=10 ec2-user@"$RELAY_IP" true; then
+            echo "::error::Pinned Relay SSH check failed. Follow the Relay maintenance procedure in terraform/demo/RUNBOOK.md."
+            exit 1
+          fi
           # Allow the relay userdata to install + start sshd on targets.
           scan_via_relay() {
             local ip=$1

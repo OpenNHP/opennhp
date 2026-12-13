@@ -63,6 +63,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  TF_VAR_relay_private_ip: ${{ vars.DEMO_RELAY_PRIVATE_IP }}
   TF_VAR_packet_stats_bucket: ${{ vars.PACKET_STATS_BUCKET }}
   AWS_REGION: us-east-2
   TF_WORKING_DIR: terraform/demo
@@ -340,7 +341,10 @@ jobs:
             [.resource_changes[] | select(.mode == "managed" and .change.actions != ["no-op"])] as $changes
             | if $maintenance == "true" then
                 any($changes[]; .address == "aws_instance.relay" and
-                  .change.actions == ["delete", "create"])
+                  .change.actions == ["delete", "create"] and
+                  (.change.before.private_ip | type) == "string" and
+                  .change.before.private_ip != "" and
+                  .change.after.private_ip == .change.before.private_ip)
                 and all($changes[]; .address == "aws_instance.relay" or
                   (.address == "aws_eip_association.relay" and
                     (.change.actions | sort) == ["create", "delete"]))
@@ -457,10 +461,13 @@ jobs:
           if ! terraform show -json tfplan | jq -e '
             [.resource_changes[] | select(.mode == "managed" and .change.actions != ["no-op"])] as $changes
             | any($changes[]; .address == "aws_instance.relay" and
-                (.change.actions == ["delete", "create"]))
+                (.change.actions == ["delete", "create"]) and
+                (.change.before.private_ip | type) == "string" and
+                .change.before.private_ip != "" and
+                .change.after.private_ip == .change.before.private_ip)
               and all($changes[]; .address == "aws_instance.relay" or .address == "aws_eip_association.relay")
           ' >/dev/null; then
-            echo '::error::Expected a Relay replacement with no other managed resource changes beyond its EIP association.'
+            echo '::error::Expected a Relay replacement that keeps its current private IP, with no other managed resource changes beyond its EIP association.'
             exit 1
           fi
 

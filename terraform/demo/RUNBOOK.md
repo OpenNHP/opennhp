@@ -1672,7 +1672,11 @@ A first-time `apply` uses the reviewed image pin. Confirm its actual running
 kernel and owning RPM match the preparation helper before a fresh-host release.
 Changing the AMI is now an explicit act, one host at a time:
 
-1. To review a Relay replacement, dispatch the infrastructure workflow with
+1. Set the repository variable `DEMO_RELAY_PRIVATE_IP` to the existing Relay
+   private IPv4 address. Confirm it in EC2 before setting the variable. The
+   collector keys on Server and AC allow only that source address. Keep the
+   variable set during future infrastructure runs.
+   To review a Relay replacement, dispatch the infrastructure workflow with
    `replace_relay` and `retain_plan`, using the current server and AC port inputs.
    Review the full saved binary and JSON. The only managed changes permitted
    are replacement of the Relay and its EIP association. Retained plans contain

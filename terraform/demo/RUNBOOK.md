@@ -1672,14 +1672,68 @@ A first-time `apply` uses the reviewed image pin. Confirm its actual running
 kernel and owning RPM match the preparation helper before a fresh-host release.
 Changing the AMI is now an explicit act, one host at a time:
 
-1. Relay first, if at all: pin `var.relay_private_ip` to its current address, or
-   confirm the server's whitelist (`etc/xdp.toml`, `RelayIPs`) covers the new
-   private address. Then `terraform apply -replace=aws_instance.relay`.
-2. Re-run `deploy-demo-v2` and confirm the whitelist check and
-   `Verify the XDP ingress filter attached` are green.
-3. Only then `-replace=aws_instance.ac`, re-deploy, and finally
-   `-replace=aws_instance.server`, re-deploy (re-associate the EIP, check the
-   whitelist admits the SSH source before the filter attaches).
+1. Set the repository variable `DEMO_RELAY_PRIVATE_IP` to the existing Relay
+   private IPv4 address. Confirm it in EC2 before setting the variable. The
+   collector keys on Server and AC allow only that source address. Keep the
+   variable set during future infrastructure runs.
+   To review a Relay replacement, dispatch the infrastructure workflow with
+   `replace_relay` and `retain_plan`, using the current server and AC port inputs.
+   Review the full saved binary and JSON. The only managed changes permitted
+   are replacement of the Relay and its EIP association. Retained plans contain
+   deployment secrets. Use the existing private plan storage. The separate
+   destroy action is outside this guard. Keep it on hold while live data
+   requires this recovery proof.
+2. Before replacement, save an encrypted backup and verify a restore of the
+   Relay's `~/xdpstats` (including raw data, facts, state and counter snapshots),
+   `/var/www/stats` and the Let's Encrypt lineage. Check that published history
+   and totals survive. Keep the current private IP or verify the live server
+   `RelayIPs` admits the new address. Verify the new Relay's SSH fingerprint
+   before trusting it. Restore state before starting the collector or running
+   `deploy-demo-v2`. Confirm the whitelist and XDP attachment checks pass.
+3. During the approved outage, dispatch apply with `relay_maintenance`, the
+   exact `reviewed_plan` reference, the same port policy and `confirm`. This
+   replaces the Relay in place in Terraform state. The workflow skips SSH host
+   key publication for this apply. Verify the replacement key through a trusted
+   AWS channel before updating the stored SSH trust. Verify Relay, Server and
+   AC SSH, the collector's restricted SSH access, Relay service and HTTPS,
+   statistics publication, and the running kernel and CVE controls.
+   Before another infrastructure apply or deploy, update the Relay key as
+   follows. Pause other writers to the demo secret during this update.
+
+   1. Get the replacement instance ID and confirm that it owns the Relay EIP.
+      Read the ED25519 host-key fingerprint from EC2 console output for that
+      instance. If the console has no fingerprint, use an authenticated EC2
+      management channel. Stop if neither channel can verify the key.
+   2. Run `ssh-keyscan -t ed25519 "$RELAY_IP" > "$verified_key"` and compare
+      `ssh-keygen -lf "$verified_key"` with the trusted fingerprint. Stop on
+      mismatch. Use a private directory for these files.
+   3. From the demo AWS account, run the following with `RELAY_IP` set to
+      the verified EIP and `verified_key` set to the verified key file. It
+      changes only the Relay entry and preserves the existing server and AC keys.
+
+      ```bash
+      (
+        set -euo pipefail
+        umask 077
+        work=$(mktemp -d)
+        trap 'rm -rf "$work"' EXIT
+        aws secretsmanager get-secret-value --region us-east-2 \
+          --secret-id opennhp/demo --query SecretString --output text > "$work/current.json"
+        jq --arg ip "$RELAY_IP" --rawfile key "$verified_key" '
+          ($key | rtrimstr("\n")) as $relay
+          | if ($relay | split(" ") | .[0]) != $ip then error("Wrong Relay address")
+            else .ssh_host_keys |= (split("\n") | map(select(length > 0 and
+              (split(" ") | .[0]) != $ip)) + [$relay] | join("\n")) end
+        ' "$work/current.json" > "$work/updated.json"
+        aws secretsmanager put-secret-value --region us-east-2 \
+          --secret-id opennhp/demo --secret-string "file://$work/updated.json" >/dev/null
+      )
+      ```
+
+4. For this AMI rollout, keep the AC and server replacements on hold
+   until Relay recovery and SSH access pass. After that, replace and re-deploy
+   the AC, then the server. Re-associate the server EIP and check the whitelist
+   admits the SSH source before the filter attaches.
 
 If the AMI had already drifted when the guard was added, the pending replace
 disappears from the plan instead of executing.

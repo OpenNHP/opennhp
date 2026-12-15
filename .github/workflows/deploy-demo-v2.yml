@@ -4430,7 +4430,11 @@ jobs:
           for i in $(seq 1 30); do
             if curl -fsS --max-time 5 https://${{ env.DOMAIN_STATS }}/ -o /dev/null; then
               echo "stats.opennhp.org reachable on attempt $i"
-              curl -fsS --max-time 5 https://${{ env.DOMAIN_STATS }}/index.json | head -c 200
+              # Finish the download before limiting output. An early pipe close can make curl exit 23.
+              preview=$(mktemp)
+              trap 'rm -f -- "$preview"' EXIT
+              curl -fsS --max-time 5 https://${{ env.DOMAIN_STATS }}/index.json -o "$preview"
+              head -c 200 "$preview"
               echo
               exit 0
             fi

@@ -32,7 +32,7 @@ on:
         description: 'Isolated boot, keep during port rollback, or cleanup. Retain the plan, review both files and apply the same operation.'
         type: choice
         default: none
-        options: [none, server, ac, keep-server, keep-ac, remove-server, remove-ac]
+        options: [none, server, ac, keep-server, keep-ac, keep-group-server, keep-group-ac, remove-server, remove-ac]
       replace_relay:
         description: 'Plan a Relay replacement with downtime. Requires private plan retention and the current server and AC port policy.'
         type: boolean

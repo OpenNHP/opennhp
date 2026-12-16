@@ -4,13 +4,17 @@ variable "rehearsal" {
   type    = string
   default = "none"
   validation {
-    condition     = contains(["none", "server", "ac", "keep-server", "keep-ac", "remove-server", "remove-ac"], var.rehearsal)
+    condition     = contains(["none", "server", "ac", "keep-server", "keep-ac", "keep-group-server", "keep-group-ac", "remove-server", "remove-ac"], var.rehearsal)
     error_message = "Select one rehearsal role or its cleanup operation."
   }
 }
 
+locals {
+  rehearsal_role = trimprefix(trimprefix(var.rehearsal, "keep-"), "group-")
+}
+
 resource "aws_security_group" "rehearsal" {
-  for_each    = toset(contains(["server", "ac", "keep-server", "keep-ac"], var.rehearsal) ? [trimprefix(var.rehearsal, "keep-")] : [])
+  for_each    = toset(contains(["server", "ac"], local.rehearsal_role) ? [local.rehearsal_role] : [])
   name_prefix = "opennhp-rehearsal-${each.key}-"
   vpc_id      = aws_vpc.demo.id
   ingress     = []
@@ -25,7 +29,7 @@ resource "aws_security_group" "rehearsal" {
 }
 
 resource "aws_instance" "rehearsal" {
-  for_each                    = aws_security_group.rehearsal
+  for_each                    = { for role, sg in aws_security_group.rehearsal : role => sg if !startswith(var.rehearsal, "keep-group-") }
   ami                         = data.aws_ami.amazon_linux_2023.id
   instance_type               = var.instance_type
   subnet_id                   = aws_subnet.public.id

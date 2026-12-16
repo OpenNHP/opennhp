@@ -115,16 +115,26 @@ class Rehearsal(unittest.TestCase):
                           "cidr_blocks": ["0.0.0.0/0"]} for proto, start, end in
                          (("tcp", 0, 21), ("tcp", 23, 65535), ("udp", 0, 65535), ("icmp", -1, -1))]
                 change = {"actions": ["update"], "before": {"ingress": narrow + broad},
-                          "after": {"ingress": narrow}, "after_unknown": {}}
+                          "after": {"ingress": narrow},
+                          "after_unknown": {"ingress": [{"cidr_blocks": [False]} for _ in narrow]}}
                 p["resource_changes"].append({"mode": "managed", "name": target,
                                                "address": "aws_security_group." + target, "change": change})
                 self.assertTrue(allowed(p, op))
+                mask = change["after_unknown"]["ingress"][0]["cidr_blocks"]
+                mask[0] = True
+                self.assertFalse(allowed(p, op))
+                mask[0] = False
                 change["after"]["egress"] = []
                 self.assertFalse(allowed(p, op))
                 del change["after"]["egress"]
                 change["before"], change["after"] = change["after"], change["before"]
                 self.assertFalse(allowed(p, op))
                 change["before"], change["after"] = change["after"], change["before"]
+            op = "keep-group-" + role
+            p["variables"]["rehearsal"]["value"] = op
+            self.assertFalse(allowed(p, op))
+            p["resource_changes"].pop(0)
+            self.assertTrue(allowed(p, op))
             p["resource_changes"][0]["change"]["actions"] = ["delete"]
             self.assertFalse(allowed(p, op))
 

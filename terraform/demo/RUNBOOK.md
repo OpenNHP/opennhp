@@ -13,10 +13,12 @@ kernel fault. Keep the outbound restriction in place. Do not direct customer tra
 **Emergency port rollback during a rehearsal.** If a live filter detaches,
 keep the candidate. Revoke any temporary candidate SSH rule first. Select
 `keep-server` for a Server candidate or `keep-ac` for an AC candidate, regardless
-of which live filter failed. Untick the affected live port option or both
+of which live filter failed. If a failed launch left only the candidate group,
+verify that no candidate instance exists in state or EC2. Use
+`keep-group-server` or `keep-group-ac` for that group instead. Untick the affected live port option or both
 options. Keep the other settings unchanged. Retain, review and apply the exact
 plan in one cycle. Require removal of only the four broad rules per affected
-group. Check the live rules immediately. Both candidate resources must stay
+group. Check the live rules immediately. All existing candidate resources must stay
 unchanged. Do not wait for candidate cleanup to close live ports.
 
 1. Select `plan`, `retain_plan` and `rehearsal=server` or `ac`. Set both port
@@ -42,7 +44,8 @@ unchanged. Do not wait for candidate cleanup to close live ports.
 If a step fails, reconcile actual resources and state before continuing.
 Never use a default apply or a stack destroy for cleanup. The workflow rejects
 ordinary plans that could remove an active candidate. This includes automatic
-push plans and stack destroy. Update the rehearsal image and rendered startup
+push plans and stack destroy. Regenerate retained plans from earlier commits before use.
+Update the rehearsal image and rendered startup
 hashes in the plan check when you review an image or startup change.
 
 ## Stealth CA Security Model

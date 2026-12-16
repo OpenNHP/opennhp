@@ -6,6 +6,7 @@ import sys
 
 
 # AWS provider 5.x represents user_data as the SHA-1 of the rendered bytes.
+# The Server pin includes nhp_listen_port = 443.
 # Review these pins with the image and templates before changing the drill.
 IMAGE = "ami-09424005afd2baed7"
 STARTUP = {"ac": "833c4888a3f47edfd00ea759f1aa2758ac3f8548",
@@ -26,6 +27,15 @@ def launch_matches(role, host, config, live):
             and all(host[k] and host[k] == live[k] for k in ("subnet_id", "key_name", "instance_type")))
 
 
+def has_unknown(value):
+    """Read Terraform's nested mask. Only false leaves are known."""
+    if isinstance(value, dict):
+        return any(has_unknown(v) for v in value.values())
+    if isinstance(value, list):
+        return any(has_unknown(v) for v in value)
+    return value is not False
+
+
 def narrows_live_ports(row, variables):
     """Allow only removal of the four broad ingress rules from a live group."""
     counts = {"aws_security_group.server": 2, "aws_security_group.ac": 3}
@@ -37,7 +47,7 @@ def narrows_live_ports(row, variables):
         return False
     before, after = change["before"].copy(), change["after"].copy()
     old, new = before.pop("ingress"), after.pop("ingress")
-    if before != after or any(change["after_unknown"].values()) or len(new) != counts[target]:
+    if before != after or has_unknown(change["after_unknown"]) or len(new) != counts[target]:
         return False
     removed = [rule for rule in old if rule not in new]
     return (len(old) == len(new) + 4 and all(rule in old for rule in new)
@@ -57,7 +67,7 @@ def allowed(plan, operation):
         return not candidates
 
     role = operation.split("-")[-1]
-    if role not in ("server", "ac") or operation not in (role, "remove-" + role, "keep-" + role):
+    if role not in ("server", "ac") or operation not in (role, "remove-" + role, "keep-" + role, "keep-group-" + role):
         return False
     if not plan["complete"] or plan["errored"] or plan.get("deferred_changes"):
         return False
@@ -71,8 +81,9 @@ def allowed(plan, operation):
     action = ["create"] if create else ["delete"]
     instance = f'aws_instance.rehearsal["{role}"]'
     group = f'aws_security_group.rehearsal["{role}"]'
-    if operation == "keep-" + role:
-        return ({r["address"] for r in candidates} == {instance, group}
+    if operation.startswith("keep-"):
+        expected = {group} if operation.startswith("keep-group-") else {instance, group}
+        return ({r["address"] for r in candidates} == expected
                 and bool(changes) and all(narrows_live_ports(r, plan["variables"]) for r in changes))
     if changes != candidates:
         return False

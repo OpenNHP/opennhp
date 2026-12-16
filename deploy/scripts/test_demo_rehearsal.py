@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import runpy
 import subprocess
 import textwrap
@@ -82,9 +84,49 @@ class Rehearsal(unittest.TestCase):
             self.assertFalse(allowed(p, "ac"), key)
         for key in ("iam_instance_profile", "network_interface", "ebs_block_device"):
             p = plan()
-            p["resource_changes"][0]["change"]["after_unknown"] = {key: True}
             p["configuration"]["root_module"]["resources"][0]["expressions"][key] = {}
             self.assertFalse(allowed(p, "ac"), key)
+
+    def test_reviewed_pins_match_source(self):
+        root = HERE.parents[1]
+        demo = root / "terraform/demo"
+        self.assertIn(guard["IMAGE"], (demo / "ami.tf").read_text())
+        for role, pin in guard["STARTUP"].items():
+            script = (demo / "userdata" / (role + ".sh")).read_text()
+            for part, name in (("preparation", "prepare-kernel-containment"),
+                               ("mitigation", "mitigate-cve-2026-98432")):
+                data = (root / "scripts" / (name + ".sh")).read_bytes()
+                script = script.replace("${kernel_" + part + "_base64}", base64.b64encode(data).decode())
+            script = script.replace("${deploy_path}", "/home/ec2-user/nhp-" + role)
+            script = script.replace("${nhp_listen_port}", "443").replace("%%{", "%{").replace("$${", "${")
+            self.assertEqual(hashlib.sha1(script.encode()).hexdigest(), pin)
+
+    def test_keep_allows_only_live_port_rollback(self):
+        for role in ("server", "ac"):
+            p = plan(role)
+            op = "keep-" + role
+            p["variables"]["rehearsal"]["value"] = op
+            for r in p["resource_changes"]:
+                r["change"]["actions"] = ["no-op"]
+            for target, count in (("server", 2), ("ac", 3)):
+                p["variables"][target + "_open_all_ports"] = {"value": False}
+                narrow = [{"description": str(n)} for n in range(count)]
+                broad = [{"protocol": proto, "from_port": start, "to_port": end,
+                          "cidr_blocks": ["0.0.0.0/0"]} for proto, start, end in
+                         (("tcp", 0, 21), ("tcp", 23, 65535), ("udp", 0, 65535), ("icmp", -1, -1))]
+                change = {"actions": ["update"], "before": {"ingress": narrow + broad},
+                          "after": {"ingress": narrow}, "after_unknown": {}}
+                p["resource_changes"].append({"mode": "managed", "name": target,
+                                               "address": "aws_security_group." + target, "change": change})
+                self.assertTrue(allowed(p, op))
+                change["after"]["egress"] = []
+                self.assertFalse(allowed(p, op))
+                del change["after"]["egress"]
+                change["before"], change["after"] = change["after"], change["before"]
+                self.assertFalse(allowed(p, op))
+                change["before"], change["after"] = change["after"], change["before"]
+            p["resource_changes"][0]["change"]["actions"] = ["delete"]
+            self.assertFalse(allowed(p, op))
 
     def test_dispatch(self):
         step = WORKFLOW.split(" - name: Validate reviewed plan request", 1)[1].split(" - name:", 1)[0]

@@ -10,6 +10,15 @@ role, service address, or DNS record. Live hosts have wider outbound access.
 If a package download fails, check the mirror protocol before you diagnose a
 kernel fault. Keep the outbound restriction in place. Do not direct customer traffic to it.
 
+**Emergency port rollback during a rehearsal.** If a live filter detaches,
+keep the candidate. Revoke any temporary candidate SSH rule first. Select
+`keep-server` for a Server candidate or `keep-ac` for an AC candidate, regardless
+of which live filter failed. Untick the affected live port option or both
+options. Keep the other settings unchanged. Retain, review and apply the exact
+plan in one cycle. Require removal of only the four broad rules per affected
+group. Check the live rules immediately. Both candidate resources must stay
+unchanged. Do not wait for candidate cleanup to close live ports.
+
 1. Select `plan`, `retain_plan` and `rehearsal=server` or `ac`. Set both port
    inputs to the current live values. Keep CA sync and Relay operations off.
 2. Review the private binary and JSON as for any retained plan. Require only
@@ -1579,6 +1588,7 @@ the results with `scripts/xdp-attack-report.sh`.
   the daemon; if that residual exposure stops being acceptable, either narrow
   the SG around deploys or pin the XDP link (which contradicts the
   "detach on error" invariant and needs its own decision).
+- During a rehearsal, use the emergency port rollback in **Isolated Server or AC rehearsal** above.
 - **Rollback** is `server_open_all_ports = false` and `infra-demo apply`. The
   security group returns exactly to udp/knock-port + tcp/22 from the relay SG.
   Nothing on the host changes; the telemetry stays and just counts less.
@@ -1667,6 +1677,7 @@ scan-report knobs are set.
   log. The exact per-class totals stay in the `[NHP-STAT]` lines and are never
   approximated: a line that was not written is a packet that was still
   counted.
+- During a rehearsal, use the emergency port rollback in **Isolated Server or AC rehearsal** above.
 - **Rollback** is unticking `open_ac_all_ports` and running `infra-demo apply`.
   The group returns exactly to tcp/443 + the knock port + tcp/22 from the relay
   SG. Nothing on the host changes; the telemetry stays and just counts less.

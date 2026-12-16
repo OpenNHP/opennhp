@@ -1,5 +1,37 @@
 # Demo Terraform Runbook
 
+## Isolated Server or AC rehearsal
+
+Use **Demo Infrastructure** for one candidate at a time. Reserve the window
+through cleanup. The public subnet assigns a temporary address. The candidate
+uses the existing deploy public key and startup template. Its separate security
+group permits outbound TCP 443 and has no inbound rules. It has no instance
+role, service address, or DNS record. Do not direct customer traffic to it.
+
+1. Select `plan`, `retain_plan` and `rehearsal=server` or `ac`. Set both port
+   inputs to the current live values. Keep CA sync and Relay operations off.
+2. Review the private binary and JSON as for any retained plan. Require only
+   one new rehearsal group and one new rehearsal instance. Check the owned
+   image, startup controls, encrypted root and group binding. Check all live
+   resources and outputs for changes. Stop if any change.
+3. Use `apply` with the same commit, role and port settings, the exact
+   `reviewed_plan` reference and confirmation. Record the instance, volume,
+   group and interface IDs. The live SSH trust record must stay unchanged.
+4. Verify host keys independently before SSH. Use only separately authorized
+   temporary SSH access on the candidate group. Check cloud-init, the running
+   and default kernel, owning RPM, boot files, containment and MPTCP policy.
+   A boot does not prove service recovery. Do not copy live credentials or
+   start a duplicate service identity on a networked host.
+5. Remove temporary access and verify zero ingress. Repeat the retained plan,
+   full review and exact apply with `remove-server` or `remove-ac`. Require
+   deletion of only the recorded instance and group, or only the group if
+   launch failed before instance creation. Verify removal of the instance,
+   root volume, network interface and group. Check live hosts and addresses.
+
+If a step fails, reconcile actual resources and state before continuing.
+Never use a default apply or a stack destroy for cleanup. The workflow rejects
+ordinary plans that could remove an active candidate.
+
 ## Stealth CA Security Model
 
 The demo infrastructure includes a "stealth CA" for signing certificates for

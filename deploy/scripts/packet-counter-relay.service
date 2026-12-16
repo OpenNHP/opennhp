@@ -13,6 +13,7 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=yes
+ReadWritePaths=/home/ec2-user/xdpstats/counter
 
 [Install]
 WantedBy=multi-user.target

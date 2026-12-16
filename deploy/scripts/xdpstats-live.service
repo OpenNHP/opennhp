@@ -1,0 +1,33 @@
+# systemd unit for the stats site's live packet total.
+#
+# Installed on the RELAY host by deploy-xdpstats; triggered every 30 s by
+# xdpstats-live.timer. Reads the exact XDP drop-counter snapshots written by
+# nhp-packet-counter-relay under ~/xdpstats/counter and, when
+# XDPSTATS_LIVE_PUBLISH=1 (/etc/nhp-xdpstats-live), patches only the packet
+# total in totalnumber.js and the hero in index.html. Without it the run is a
+# shadow run: state is kept, the site is untouched. index.json is never
+# written here.
+#
+# The lock is its own file, not the collector's raw/.lock: the collector holds
+# that for a whole run and the hero must not go stale meanwhile.
+
+[Unit]
+Description=Live packet total for stats.opennhp.org
+Documentation=https://stats.opennhp.org
+After=nhp-packet-counter-relay.service
+
+[Service]
+Type=oneshot
+User=ec2-user
+Group=ec2-user
+WorkingDirectory=/home/ec2-user/xdpstats
+EnvironmentFile=-/etc/nhp-xdpstats-live
+ExecStart=/bin/bash -c 'publish=; [ "${XDPSTATS_LIVE_PUBLISH:-0}" = 1 ] && publish=-publish; exec /usr/bin/flock -n /home/ec2-user/xdpstats/counter/.live.lock /usr/local/bin/xdplog-report live -counter /home/ec2-user/xdpstats/counter -out /var/www/stats -state /home/ec2-user/xdpstats/counter-state.json $publish'
+TimeoutStartSec=20s
+
+ReadWritePaths=/home/ec2-user/xdpstats
+ReadWritePaths=/var/www/stats
+
+NoNewPrivileges=true
+ProtectSystem=full
+PrivateTmp=true

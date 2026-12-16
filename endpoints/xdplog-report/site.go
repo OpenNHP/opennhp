@@ -80,6 +80,9 @@ type SiteDaySummary struct {
 	// The field is optional and omitted on live rows, so the bytes of a live
 	// row's JSON are unchanged.
 	History bool `json:"history,omitempty"`
+	// AsOf is the UTC time (RFC 3339) a still-running day was last built.
+	// Only partial rows carry it, so the JSON of a finished day is unchanged.
+	AsOf string `json:"as_of,omitempty"`
 }
 
 // SiteDayState is the per-day fingerprint kept in state.json so unchanged
@@ -1030,7 +1033,12 @@ func (s *SiteState) equal(other SiteState) bool {
 
 // summaryFromReport rebuilds a SiteDaySummary from a freshly built Report.
 func summaryFromReport(in siteInput, rep *Report, today string) SiteDaySummary {
+	asOf := ""
+	if in.Day >= today {
+		asOf = time.Now().UTC().Format(time.RFC3339)
+	}
 	return SiteDaySummary{
+		AsOf:             asOf,
 		Source:           in.Source,
 		Day:              in.Day,
 		Partial:          in.Day >= today,

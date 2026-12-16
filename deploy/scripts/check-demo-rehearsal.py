@@ -5,11 +5,32 @@ import os
 import sys
 
 
+# AWS provider 5.x represents user_data as the SHA-1 of the rendered bytes.
+# Review these pins with the image and templates before changing the drill.
+STARTUP = {"ac": "833c4888a3f47edfd00ea759f1aa2758ac3f8548",
+           "server": "ca2a0d5d44ce9fb80c4690c04f1c05b06736b7f4"}
+
+
+def launch_matches(role, host, config, live):
+    # The provider marks omitted optional/computed fields unknown on creation.
+    # Reject even unknown expressions for extra privileges, devices or scripts.
+    forbidden = {"iam_instance_profile", "network_interface", "ebs_block_device",
+                 "ephemeral_block_device", "user_data_base64", "launch_template", "security_groups"}
+    if forbidden.intersection(config) or any(host.get(k) for k in forbidden):
+        return False
+    return (host["ami"] == "ami-09424005afd2baed7"
+            and host["user_data"] == STARTUP[role]
+            and host["associate_public_ip_address"] is True
+            and host["source_dest_check"] is True
+            and all(host[k] and host[k] == live[k] for k in ("subnet_id", "key_name", "instance_type")))
+
+
 def allowed(plan, operation):
     if plan["variables"]["rehearsal"]["value"] != operation:
         return False
     rows = [r for r in plan["resource_changes"] if r["mode"] == "managed"]
-    candidates = [r for r in rows if r["name"] == "rehearsal"]
+    candidates = [r for r in rows if r["name"] == "rehearsal"
+                  and r["type"] in ("aws_instance", "aws_security_group")]
     if operation == "none":
         # The default empty for_each must never remove an active candidate.
         return not candidates
@@ -55,9 +76,10 @@ def allowed(plan, operation):
     metadata, = host["metadata_options"]
     cfg, = (r for r in plan["configuration"]["root_module"]["resources"]
             if r["address"] == "aws_instance.rehearsal")
+    live, = (r["change"]["before"] for r in rows if r["address"] == "aws_instance." + role)
     refs = cfg["expressions"]["vpc_security_group_ids"]["references"]
     return (host["tags"]["Name"] == f"opennhp-rehearsal-{role}"
-            and not host.get("iam_instance_profile")
+            and launch_matches(role, host, cfg["expressions"], live)
             and disk["encrypted"] and disk["delete_on_termination"]
             and metadata["http_tokens"] == "required"
             and set(refs) == {"aws_security_group.rehearsal", "each.key"}
@@ -72,4 +94,6 @@ if __name__ == "__main__":
     except (KeyError, TypeError, ValueError):
         ok = False
     if not ok:
+        if os.environ.get("TF_VAR_rehearsal") == "none":
+            sys.exit("Check for an active rehearsal. Use its reviewed remove-server or remove-ac plan first.")
         sys.exit("Unexpected demo rehearsal plan. Check the operation, candidate isolation and live resources.")

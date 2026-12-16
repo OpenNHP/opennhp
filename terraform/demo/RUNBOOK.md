@@ -6,7 +6,9 @@ Use **Demo Infrastructure** for one candidate at a time. Reserve the window
 through cleanup. The public subnet assigns a temporary address. The candidate
 uses the existing deploy public key and startup template. Its separate security
 group permits outbound TCP 443 and has no inbound rules. It has no instance
-role, service address, or DNS record. Do not direct customer traffic to it.
+role, service address, or DNS record. Live hosts have wider outbound access.
+If a package download fails, check the mirror protocol before you diagnose a
+kernel fault. Keep the outbound restriction in place. Do not direct customer traffic to it.
 
 1. Select `plan`, `retain_plan` and `rehearsal=server` or `ac`. Set both port
    inputs to the current live values. Keep CA sync and Relay operations off.
@@ -30,7 +32,9 @@ role, service address, or DNS record. Do not direct customer traffic to it.
 
 If a step fails, reconcile actual resources and state before continuing.
 Never use a default apply or a stack destroy for cleanup. The workflow rejects
-ordinary plans that could remove an active candidate.
+ordinary plans that could remove an active candidate. This includes automatic
+push plans and stack destroy. Update the rehearsal image and rendered startup
+hashes in the plan check when you review an image or startup change.
 
 ## Stealth CA Security Model
 

@@ -5,7 +5,8 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-allowed = runpy.run_path(str(HERE / "check-demo-rehearsal.py"))["allowed"]
+guard = runpy.run_path(str(HERE / "check-demo-rehearsal.py"))
+allowed = guard["allowed"]
 WORKFLOW = (HERE.parents[1] / ".github/workflows/infra-demo.yml").read_text()
 
 
@@ -14,6 +15,9 @@ def plan(role="ac", remove=False):
             "root_block_device": [{"encrypted": True, "delete_on_termination": True}],
             "metadata_options": [{"http_tokens": "required"}],
             "vpc_security_group_ids": ["sg-test"]}
+    live = {"subnet_id": "subnet-test", "key_name": "test", "instance_type": "t3.small"}
+    host.update(live, ami="ami-09424005afd2baed7", user_data=guard["STARTUP"][role],
+                associate_public_ip_address=True, source_dest_check=True)
     group = {"name_prefix": f"opennhp-rehearsal-{role}-", "id": "sg-test", "ingress": [],
              "egress": [{"protocol": "tcp", "from_port": 443, "to_port": 443,
                          "cidr_blocks": ["0.0.0.0/0"]}]}
@@ -21,8 +25,10 @@ def plan(role="ac", remove=False):
     for kind, values in (("aws_instance", host), ("aws_security_group", group)):
         change = {"actions": ["delete" if remove else "create"],
                   "before" if remove else "after": values}
-        rows.append({"mode": "managed", "name": "rehearsal", "change": change,
+        rows.append({"type": kind, "mode": "managed", "name": "rehearsal", "change": change,
                      "address": f'{kind}.rehearsal["{role}"]'})
+    rows.append({"mode": "managed", "name": role, "address": "aws_instance." + role,
+                 "change": {"actions": ["no-op"], "before": live, "after": live}})
     cfg = {"address": "aws_instance.rehearsal", "expressions": {
         "vpc_security_group_ids": {"references": ["aws_security_group.rehearsal", "each.key"]}}}
     return {"variables": {"rehearsal": {"value": ("remove-" if remove else "") + role}},
@@ -67,6 +73,18 @@ class Rehearsal(unittest.TestCase):
         p = plan()
         p["resource_changes"][0]["change"]["after"]["root_block_device"][0]["encrypted"] = False
         self.assertFalse(allowed(p, "ac"))
+
+    def test_launch_identity(self):
+        for key in ("ami", "user_data", "key_name", "instance_type", "subnet_id",
+                    "source_dest_check", "associate_public_ip_address"):
+            p = plan()
+            p["resource_changes"][0]["change"]["after"][key] = None
+            self.assertFalse(allowed(p, "ac"), key)
+        for key in ("iam_instance_profile", "network_interface", "ebs_block_device"):
+            p = plan()
+            p["resource_changes"][0]["change"]["after_unknown"] = {key: True}
+            p["configuration"]["root_module"]["resources"][0]["expressions"][key] = {}
+            self.assertFalse(allowed(p, "ac"), key)
 
     def test_dispatch(self):
         step = WORKFLOW.split(" - name: Validate reviewed plan request", 1)[1].split(" - name:", 1)[0]

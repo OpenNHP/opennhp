@@ -25,13 +25,14 @@ resource "aws_security_group" "rehearsal" {
 }
 
 resource "aws_instance" "rehearsal" {
-  for_each               = aws_security_group.rehearsal
-  ami                    = data.aws_ami.amazon_linux_2023.id
-  instance_type          = var.instance_type
-  subnet_id              = aws_subnet.public.id
-  vpc_security_group_ids = [aws_security_group.rehearsal[each.key].id]
-  key_name               = aws_key_pair.deploy.key_name
-  tags                   = { Name = "opennhp-rehearsal-${each.key}" }
+  for_each                    = aws_security_group.rehearsal
+  ami                         = data.aws_ami.amazon_linux_2023.id
+  instance_type               = var.instance_type
+  subnet_id                   = aws_subnet.public.id
+  associate_public_ip_address = true
+  vpc_security_group_ids      = [aws_security_group.rehearsal[each.key].id]
+  key_name                    = aws_key_pair.deploy.key_name
+  tags                        = { Name = "opennhp-rehearsal-${each.key}" }
 
   user_data = templatefile("${path.module}/userdata/${each.key}.sh", {
     kernel_preparation_base64 = filebase64("${path.module}/../../scripts/prepare-kernel-containment.sh")

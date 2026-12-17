@@ -2332,8 +2332,10 @@ Existing hosts ignore user data changes. The next `deploy-demo-v2` run
 installs this file over SSH on each selected demo host. The preparation
 step requires the MPTCP setting on these kernels. A missing setting, a
 failed write or a value other than zero must stop the deploy. Keep the
-policy line without a leading minus sign. Check the file and the running
-value after each reboot.
+policy line without a leading minus sign. After a reboot, check the file,
+the running value and `systemctl status systemd-sysctl.service`. If the
+unit fails after a kernel or AMI change, check that the new kernel
+supports MPTCP before you put the host into service.
 
 If firewall tools are missing, the script permits a download only on the
 exact qualified running kernel

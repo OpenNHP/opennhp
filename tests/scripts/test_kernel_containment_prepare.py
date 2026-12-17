@@ -39,6 +39,18 @@ sysctl() {{
                 self.assertFalse(self.policy.exists())
         self.policy.mkdir()  # A directory cannot accept the configuration write.
         self.assert_stopped(self.sysctl_stub())
+        self.assertEqual(list(self.policy.parent.iterdir()), [self.policy])
+
+    def test_interrupted_policy_install_preserves_old_file(self):
+        self.policy.write_text('previous setting')
+        self.assert_stopped(self.sysctl_stub() + 'mv() { return 1; }\n')
+        self.assertEqual(self.policy.read_text(), 'previous setting')
+        self.assertEqual(list(self.policy.parent.iterdir()), [self.policy])
+
+    def test_bad_persisted_value_stops_before_tool_check(self):
+        corrupt = 'mv() { builtin command mv "$@" && echo bad > "${!#}"; }\n'
+        self.assert_stopped(self.sysctl_stub() + corrupt)
+        self.assertEqual(self.policy.read_text(), 'bad\n')
 
     def assert_stopped(self, stub):
         script = stub + 'command() { echo tool-check; exit 0; }\n' + self.script
@@ -78,6 +90,7 @@ dnf() {{ [[ "$*" == 'install -y iptables-nft' ]] || return 89; touch {shlex.quot
                 self.assertIn(b'write', result.stdout)
                 self.assertIn(b'read', result.stderr)
                 self.assertEqual(self.policy.read_text(), 'net.mptcp.enabled = 0\n')
+                self.assertEqual(self.policy.stat().st_mode & 0o777, 0o644)
                 self.policy.unlink()
                 self.assertEqual(result.returncode == 0, allowed, result.stderr)
                 self.assertEqual(trace.exists(), not tools and (allowed or dnf_status == 1))

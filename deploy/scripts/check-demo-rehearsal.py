@@ -9,8 +9,8 @@ import sys
 # The Server pin includes nhp_listen_port = 443.
 # Review these pins with the image and templates before changing the drill.
 IMAGE = "ami-09424005afd2baed7"
-STARTUP = {"ac": "3f9d9835d28da333ef565aed6149e6eb63ea81b0",
-           "server": "ff530ecfb49d30087d70539945ddd2ce660f68cc"}
+STARTUP = {"ac": "8208f7eacc02ecbcb19d56061b23b69dd39b18af",
+           "server": "b4a397c29865c3df14451fca755058c3de981b4f"}
 
 
 def launch_matches(role, host, config, live):

@@ -7,7 +7,16 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 sysctl -w net.mptcp.enabled=0
 enabled="$(sysctl -n net.mptcp.enabled)"
 [[ "$enabled" == 0 ]]
-echo 'net.mptcp.enabled = 0' > /etc/sysctl.d/90-layerv-mptcp.conf
+policy=/etc/sysctl.d/90-layerv-mptcp.conf
+setting='net.mptcp.enabled = 0'
+tmp=$(mktemp "$policy.XXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+echo "$setting" > "$tmp"
+chmod 0644 "$tmp"
+[[ ! -d "$policy" ]]
+mv -f -- "$tmp" "$policy"
+trap - EXIT
+[[ "$(< "$policy")" == "$setting" ]]
 
 if ! command -v iptables >/dev/null 2>&1; then
   running_kernel="$(uname -r)"

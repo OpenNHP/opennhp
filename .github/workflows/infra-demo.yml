@@ -28,6 +28,11 @@ on:
         description: 'Retain plans containing the FULL opennhp/demo secret in private, versioned, KMS-encrypted storage with automatic expiry. Secret-reader authorization required.'
         type: boolean
         default: false
+      rehearsal:
+        description: 'Isolated boot, keep during port rollback, or cleanup. Retain the plan, review both files and apply the same operation.'
+        type: choice
+        default: none
+        options: [none, server, ac, keep-server, keep-ac, keep-group-server, keep-group-ac, remove-server, remove-ac]
       replace_relay:
         description: 'Plan a Relay replacement with downtime. Requires private plan retention and the current server and AC port policy.'
         type: boolean
@@ -63,6 +68,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  TF_VAR_rehearsal: ${{ inputs.rehearsal || 'none' }}
   TF_VAR_relay_private_ip: ${{ vars.DEMO_RELAY_PRIVATE_IP }}
   TF_VAR_packet_stats_bucket: ${{ vars.PACKET_STATS_BUCKET }}
   AWS_REGION: us-east-2
@@ -101,6 +107,15 @@ jobs:
           REPLACE_RELAY: ${{ inputs.replace_relay }}
           RETAIN_PLAN: ${{ inputs.retain_plan }}
         run: |
+          if [ "$TF_VAR_rehearsal" != none ]; then
+            if [ "$SYNC_CA" = true ] || [ "$REPLACE_RELAY" = true ] || [ "$RELAY_MAINTENANCE" = true ] ||
+              [ "$TF_ACTION" = destroy ] ||
+              { [ "$TF_ACTION" = plan ] && [ "$RETAIN_PLAN" != true ]; } ||
+              { [ "$TF_ACTION" = apply ] && [ -z "$REVIEWED_PLAN" ]; }; then
+              echo '::error::A rehearsal requires a retained plan or its reviewed apply. Do not combine operations.'
+              exit 1
+            fi
+          fi
           if [ -n "$REVIEWED_PLAN" ] && { [ "$TF_ACTION" != apply ] || [ "$SYNC_CA" = true ]; }; then
             echo '::error::A reviewed plan requires apply and cannot change CA custody.'
             exit 1
@@ -330,6 +345,12 @@ jobs:
             ${{ inputs.replace_relay && '-replace=aws_instance.relay' || '' }} \
             -out=tfplan
 
+      - name: Verify isolated rehearsal scope
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          set -euo pipefail
+          terraform show -json tfplan | python3 "$GITHUB_WORKSPACE/deploy/scripts/check-demo-rehearsal.py"
+
       - name: Require explicit maintenance for a reviewed Relay replacement
         if: env.TF_ACTION == 'apply'
         working-directory: ${{ env.TF_WORKING_DIR }}
@@ -555,7 +576,7 @@ jobs:
           terraform output -json | jq -r 'to_entries[] | select(.value.sensitive | not) | "**\(.key)**: \(.value.value)"'
 
       - name: Scan SSH host keys from all hosts
-        if: env.TF_ACTION == 'apply' && !inputs.relay_maintenance
+        if: env.TF_ACTION == 'apply' && !inputs.relay_maintenance && env.TF_VAR_rehearsal == 'none'
         working-directory: ${{ env.TF_WORKING_DIR }}
         run: |
           # The relay is public; the cluster 1 server/ac hosts are only

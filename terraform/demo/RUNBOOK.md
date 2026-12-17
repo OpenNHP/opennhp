@@ -1,5 +1,53 @@
 # Demo Terraform Runbook
 
+## Isolated Server or AC rehearsal
+
+Use **Demo Infrastructure** for one candidate at a time. Reserve the window
+through cleanup. The public subnet assigns a temporary address. The candidate
+uses the existing deploy public key and startup template. Its separate security
+group permits outbound TCP 443 and has no inbound rules. It has no instance
+role, service address, or DNS record. Live hosts have wider outbound access.
+If a package download fails, check the mirror protocol before you diagnose a
+kernel fault. Keep the outbound restriction in place. Do not direct customer traffic to it.
+
+**Emergency port rollback during a rehearsal.** If a live filter detaches,
+keep the candidate. Revoke any temporary candidate SSH rule first. Select
+`keep-server` for a Server candidate or `keep-ac` for an AC candidate, regardless
+of which live filter failed. If a failed launch left only the candidate group,
+verify that no candidate instance exists in state or EC2. Use
+`keep-group-server` or `keep-group-ac` for that group instead. Untick the affected live port option or both
+options. Keep the other settings unchanged. Retain, review and apply the exact
+plan in one cycle. Require removal of only the four broad rules per affected
+group. Check the live rules immediately. All existing candidate resources must stay
+unchanged. Do not wait for candidate cleanup to close live ports.
+
+1. Select `plan`, `retain_plan` and `rehearsal=server` or `ac`. Set both port
+   inputs to the current live values. Keep CA sync and Relay operations off.
+2. Review the private binary and JSON as for any retained plan. Require only
+   one new rehearsal group and one new rehearsal instance. Check the owned
+   image, startup controls, encrypted root and group binding. Check all live
+   resources and outputs for changes. Stop if any change.
+3. Use `apply` with the same commit, role and port settings, the exact
+   `reviewed_plan` reference and confirmation. Record the instance, volume,
+   group and interface IDs. The live SSH trust record must stay unchanged.
+4. Verify host keys independently before SSH. Use only separately authorized
+   temporary SSH access on the candidate group. Check cloud-init, the running
+   and default kernel, owning RPM, boot files, containment and MPTCP policy.
+   A boot does not prove service recovery. Do not copy live credentials or
+   start a duplicate service identity on a networked host.
+5. Remove temporary access and verify zero ingress. Repeat the retained plan,
+   full review and exact apply with `remove-server` or `remove-ac`. Require
+   deletion of only the recorded instance and group, or only the group if
+   launch failed before instance creation. Verify removal of the instance,
+   root volume, network interface and group. Check live hosts and addresses.
+
+If a step fails, reconcile actual resources and state before continuing.
+Never use a default apply or a stack destroy for cleanup. The workflow rejects
+ordinary plans that could remove an active candidate. This includes automatic
+push plans and stack destroy. Regenerate retained plans from earlier commits before use.
+Update the rehearsal image and rendered startup
+hashes in the plan check when you review an image or startup change.
+
 ## Stealth CA Security Model
 
 The demo infrastructure includes a "stealth CA" for signing certificates for
@@ -1543,6 +1591,7 @@ the results with `scripts/xdp-attack-report.sh`.
   the daemon; if that residual exposure stops being acceptable, either narrow
   the SG around deploys or pin the XDP link (which contradicts the
   "detach on error" invariant and needs its own decision).
+- During a rehearsal, use the emergency port rollback in **Isolated Server or AC rehearsal** above.
 - **Rollback** is `server_open_all_ports = false` and `infra-demo apply`. The
   security group returns exactly to udp/knock-port + tcp/22 from the relay SG.
   Nothing on the host changes; the telemetry stays and just counts less.
@@ -1631,6 +1680,7 @@ scan-report knobs are set.
   log. The exact per-class totals stay in the `[NHP-STAT]` lines and are never
   approximated: a line that was not written is a packet that was still
   counted.
+- During a rehearsal, use the emergency port rollback in **Isolated Server or AC rehearsal** above.
 - **Rollback** is unticking `open_ac_all_ports` and running `infra-demo apply`.
   The group returns exactly to tcp/443 + the knock port + tcp/22 from the relay
   SG. Nothing on the host changes; the telemetry stays and just counts less.

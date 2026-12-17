@@ -208,6 +208,7 @@ jobs:
                 end
                 unless fresh_review_seen
                   warn "::notice::no same-head #{bot_logins.join("/")} review found for #{head_sha}; skipping stale review dismissal"
+                  puts "NO_FRESH_REVIEW"
                   exit
                 end
 
@@ -233,10 +234,17 @@ jobs:
             [ "${attempt}" -eq 3 ] || sleep $((attempt * 2))
           done
 
+          fresh_review_seen=true
+          if [ "${stale_review_ids}" = "NO_FRESH_REVIEW" ]; then
+            fresh_review_seen=false
+            stale_review_ids=""
+          fi
+
           if [ "${listing_failed}" = "true" ]; then
             stale_review_ids=""
           fi
 
+          echo "fresh_review_seen=${fresh_review_seen}" >> "${GITHUB_OUTPUT}"
           echo "listing_failed=${listing_failed}" >> "${GITHUB_OUTPUT}"
           if [ -n "${stale_review_ids}" ]; then
             {
@@ -323,10 +331,10 @@ jobs:
 
           echo "dismissal_failed=${dismissal_failed}" >> "${GITHUB_OUTPUT}"
 
-      - name: Fail if stale bot reviews could not be checked or dismissed
+      - name: Fail if the review is missing or stale bot reviews could not be checked or dismissed
         # Fail closed: a red review check is preferable to a green check that
         # hides stale blockers or unclear partial-dismissal state.
-        if: always() && (steps.find_stale_reviews.outputs.listing_failed == 'true' || steps.dismiss_stale_reviews.outputs.dismissal_failed == 'true')
+        if: always() && (steps.find_stale_reviews.outputs.listing_failed == 'true' || steps.dismiss_stale_reviews.outputs.dismissal_failed == 'true' || steps.find_stale_reviews.outputs.fresh_review_seen == 'false')
         run: |
-          echo "::error::stale bot review state may remain blocked; check dismissal step warnings"
+          echo "::error::no github-actions[bot] review on this head, or stale bot review state may remain blocked; check the step warnings above"
           exit 1

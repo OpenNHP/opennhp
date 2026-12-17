@@ -2326,12 +2326,17 @@ New-host user data and each server, AC, and relay deploy job run `scripts/mitiga
 Each path first runs `scripts/prepare-kernel-containment.sh`. It disables
 MPTCP and verifies the value before it checks for firewall tools. It writes
 `net.mptcp.enabled = 0` to `/etc/sysctl.d/90-layerv-mptcp.conf` for future
-boots. Keep this host policy separate from the temporary CVE override. Check
-the file and the running value after each reboot. The change to user data
-does not update existing hosts.
+boots. Keep this host policy separate from the temporary CVE override.
 
-If firewall tools
-are missing, it permits a download only on the exact qualified running kernel
+Existing hosts ignore user data changes. The next `deploy-demo-v2` run
+installs this file over SSH on each selected demo host. The preparation
+step requires the MPTCP setting on these kernels. A missing setting, a
+failed write or a value other than zero must stop the deploy. Keep the
+policy line without a leading minus sign. Check the file and the running
+value after each reboot.
+
+If firewall tools are missing, the script permits a download only on the
+exact qualified running kernel
 and owning RPM. The AMI lookup is pinned to the November 20 kernel-6.12 image;
 review and qualify the image and admitted kernel/RPM pair together before a
 later image change. A refused bootstrap is not a healthy replacement.

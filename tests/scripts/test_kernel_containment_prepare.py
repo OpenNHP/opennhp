@@ -10,8 +10,43 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class PreparationTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.policy = Path(tmp.name) / '90-layerv-mptcp.conf'
+        source = (ROOT / 'scripts/prepare-kernel-containment.sh').read_text()
+        path = '/etc/sysctl.d/90-layerv-mptcp.conf'
+        self.assertEqual(source.count(path), 1)
+        self.script = source.replace(path, shlex.quote(str(self.policy)))
+
+    @staticmethod
+    def sysctl_stub(write=0, value='0', read=0):
+        return f"""
+sysctl() {{
+  case "$*" in
+    '-w net.mptcp.enabled=0') echo write; return {write} ;;
+    '-n net.mptcp.enabled') echo read >&2; echo '{value}'; return {read} ;;
+    *) return 89 ;;
+  esac
+}}
+"""
+
+    def test_policy_failure_stops_before_tool_check(self):
+        checks = [(1, '0', 0), (0, '1', 0), (0, '0', 1), (0, '', 0)]
+        for write, value, read in checks:
+            with self.subTest(write=write, value=value, read=read):
+                self.assert_stopped(self.sysctl_stub(write, value, read))
+                self.assertFalse(self.policy.exists())
+        self.policy.mkdir()  # A directory cannot accept the configuration write.
+        self.assert_stopped(self.sysctl_stub())
+
+    def assert_stopped(self, stub):
+        script = stub + 'command() { echo tool-check; exit 0; }\n' + self.script
+        result = subprocess.run(['bash', '-c', script], capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn(b'tool-check', result.stdout)
+
     def test_download_requires_actual_qualified_kernel_and_owner(self):
-        script = (ROOT / 'scripts/prepare-kernel-containment.sh').read_text()
         cases = [
             (False, '6.1.189-236.400.amzn2023.x86_64', 'kernel-6.1.189-236.400.amzn2023.x86_64', 0, 0, True),
             (False, '6.12.113-138.209.amzn2023.x86_64', 'kernel6.12-6.12.113-138.209.amzn2023.x86_64', 0, 0, True),
@@ -30,9 +65,8 @@ class PreparationTest(unittest.TestCase):
         for tools, kernel, owner, rpm_status, dnf_status, allowed in cases:
             with self.subTest(kernel=kernel, owner=owner, tools=tools), tempfile.TemporaryDirectory() as tmp:
                 trace = Path(tmp) / 'trace'
-                stubs = f"""
+                stubs = self.sysctl_stub() + f"""
 command() {{ if [[ "$*" == '-v iptables' ]]; then return {0 if tools else 1}; fi; builtin command "$@"; }}
-sysctl() {{ [[ "$*" == '-w net.mptcp.enabled=0' ]] || return 89; }}
 uname() {{ [[ "$*" == '-r' ]] || return 89; printf '%s\\n' {shlex.quote(kernel)}; }}
 rpm() {{
   [[ "$*" == {shlex.quote('-qf /boot/vmlinuz-' + kernel + ' --qf %{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}')} ]] || return 89
@@ -40,7 +74,11 @@ rpm() {{
 }}
 dnf() {{ [[ "$*" == 'install -y iptables-nft' ]] || return 89; touch {shlex.quote(str(trace))}; return {dnf_status}; }}
 """
-                result = subprocess.run(['bash', '-c', stubs + script], capture_output=True)
+                result = subprocess.run(['bash', '-c', stubs + self.script], capture_output=True)
+                self.assertIn(b'write', result.stdout)
+                self.assertIn(b'read', result.stderr)
+                self.assertEqual(self.policy.read_text(), 'net.mptcp.enabled = 0\n')
+                self.policy.unlink()
                 self.assertEqual(result.returncode == 0, allowed, result.stderr)
                 self.assertEqual(trace.exists(), not tools and (allowed or dnf_status == 1))
 

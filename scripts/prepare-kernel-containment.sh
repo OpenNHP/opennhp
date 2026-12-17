@@ -3,9 +3,12 @@
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
-if [[ -f /proc/sys/net/mptcp/enabled ]]; then
-  sysctl -w net.mptcp.enabled=0
-fi
+# Keep the host policy when the temporary CVE override is retired.
+sysctl -w net.mptcp.enabled=0
+enabled="$(sysctl -n net.mptcp.enabled)"
+[[ "$enabled" == 0 ]]
+echo 'net.mptcp.enabled = 0' > /etc/sysctl.d/90-layerv-mptcp.conf
+
 if ! command -v iptables >/dev/null 2>&1; then
   running_kernel="$(uname -r)"
   case "$running_kernel" in

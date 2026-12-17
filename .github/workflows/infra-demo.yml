@@ -28,6 +28,15 @@ on:
         description: 'Retain plans containing the FULL opennhp/demo secret in private, versioned, KMS-encrypted storage with automatic expiry. Secret-reader authorization required.'
         type: boolean
         default: false
+      replace_relay:
+        description: 'Plan a Relay replacement with downtime. Requires private plan retention and the current server and AC port policy.'
+        type: boolean
+        default: false
+      relay_maintenance:
+        description: 'Apply an exact reviewed Relay replacement plan during an approved outage after verifying backup, restore and SSH recovery. See terraform/demo/RUNBOOK.md.'
+        required: false
+        type: boolean
+        default: false
       reviewed_plan:
         description: 'Apply this reviewed private plan reference JSON (run, attempt, version, sha256), without re-planning. Use the same source ref and port inputs.'
         type: string
@@ -54,6 +63,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  TF_VAR_relay_private_ip: ${{ vars.DEMO_RELAY_PRIVATE_IP }}
   TF_VAR_packet_stats_bucket: ${{ vars.PACKET_STATS_BUCKET }}
   AWS_REGION: us-east-2
   TF_WORKING_DIR: terraform/demo
@@ -86,10 +96,24 @@ jobs:
       - name: Validate reviewed plan request
         env:
           REVIEWED_PLAN: ${{ inputs.reviewed_plan }}
+          RELAY_MAINTENANCE: ${{ inputs.relay_maintenance }}
           SYNC_CA: ${{ inputs.sync_stealth_ca }}
+          REPLACE_RELAY: ${{ inputs.replace_relay }}
+          RETAIN_PLAN: ${{ inputs.retain_plan }}
         run: |
           if [ -n "$REVIEWED_PLAN" ] && { [ "$TF_ACTION" != apply ] || [ "$SYNC_CA" = true ]; }; then
             echo '::error::A reviewed plan requires apply and cannot change CA custody.'
+            exit 1
+          fi
+          if [ "$RELAY_MAINTENANCE" = true ] && { [ "$TF_ACTION" != apply ] || [ -z "$REVIEWED_PLAN" ]; }; then
+            echo '::error::Relay maintenance requires an exact reviewed plan.'
+            exit 1
+          fi
+          if [ "$REPLACE_RELAY" = true ] && {
+            [ "$TF_ACTION" != plan ] || [ "$RETAIN_PLAN" != true ] || [ -n "$REVIEWED_PLAN" ] ||
+              [ "$SYNC_CA" = true ];
+          }; then
+            echo '::error::Relay replacement requires a retained plan and no CA change.'
             exit 1
           fi
 
@@ -303,7 +327,35 @@ jobs:
         run: |
           terraform plan \
             ${{ env.TF_ACTION == 'destroy' && '-destroy' || '' }} \
+            ${{ inputs.replace_relay && '-replace=aws_instance.relay' || '' }} \
             -out=tfplan
+
+      - name: Require explicit maintenance for a reviewed Relay replacement
+        if: env.TF_ACTION == 'apply'
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        env:
+          RELAY_MAINTENANCE: ${{ inputs.relay_maintenance }}
+        run: |
+          set -euo pipefail
+          if ! terraform show -json tfplan | jq -e --arg maintenance "$RELAY_MAINTENANCE" '
+            [.resource_changes[] | select(.mode == "managed" and .change.actions != ["no-op"])] as $changes
+            | if $maintenance == "true" then
+                any($changes[]; .address == "aws_instance.relay" and
+                  .change.actions == ["delete", "create"] and
+                  (.change.before.private_ip | type) == "string" and
+                  .change.before.private_ip != "" and
+                  .change.after.private_ip == .change.before.private_ip)
+                and all($changes[]; .address == "aws_instance.relay" or
+                  (.address == "aws_eip_association.relay" and
+                    (.change.actions | sort) == ["create", "delete"]))
+              else
+                all($changes[]; .address != "aws_instance.relay" or
+                  (.change.actions | index("delete") | not))
+              end
+          ' >/dev/null; then
+            echo '::error::Relay replacement requires a reviewed Relay-only plan and verified recovery. See terraform/demo/RUNBOOK.md.'
+            exit 1
+          fi
 
       # An apply that creates a DNS record and then fails before the provider
       # records its id leaves the record in Cloudflare and out of the state:
@@ -401,6 +453,24 @@ jobs:
             exit 1
           fi
 
+      - name: Require a Relay-only replacement plan
+        if: env.TF_ACTION == 'plan' && inputs.replace_relay
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          set -euo pipefail
+          if ! terraform show -json tfplan | jq -e '
+            [.resource_changes[] | select(.mode == "managed" and .change.actions != ["no-op"])] as $changes
+            | any($changes[]; .address == "aws_instance.relay" and
+                (.change.actions == ["delete", "create"]) and
+                (.change.before.private_ip | type) == "string" and
+                .change.before.private_ip != "" and
+                .change.after.private_ip == .change.before.private_ip)
+              and all($changes[]; .address == "aws_instance.relay" or .address == "aws_eip_association.relay")
+          ' >/dev/null; then
+            echo '::error::Expected a Relay replacement that keeps its current private IP, with no other managed resource changes beyond its EIP association.'
+            exit 1
+          fi
+
       - name: Retain full plan privately for review
         if: env.TF_ACTION == 'plan' && inputs.retain_plan
         working-directory: ${{ env.TF_WORKING_DIR }}
@@ -485,7 +555,7 @@ jobs:
           terraform output -json | jq -r 'to_entries[] | select(.value.sensitive | not) | "**\(.key)**: \(.value.value)"'
 
       - name: Scan SSH host keys from all hosts
-        if: env.TF_ACTION == 'apply'
+        if: env.TF_ACTION == 'apply' && !inputs.relay_maintenance
         working-directory: ${{ env.TF_WORKING_DIR }}
         run: |
           # The relay is public; the cluster 1 server/ac hosts are only
@@ -507,22 +577,32 @@ jobs:
           echo "$SECRETS" | jq -r '.ssh_deploy_private_key' > "$SSH_KEY_TMP"
           chmod 600 "$SSH_KEY_TMP"
 
-          echo "Waiting for relay to be reachable..."
-          RELAY_HOST_KEYS=""
-          for i in $(seq 1 30); do
-            if RELAY_HOST_KEYS=$(ssh-keyscan -T 5 "$RELAY_IP" 2>/dev/null) && [ -n "$RELAY_HOST_KEYS" ]; then
-              echo "Host keys obtained from relay $RELAY_IP"
-              break
+          # Only bootstrap a Relay key when the stack has no stored SSH trust.
+          STORED_HOST_KEYS=$(jq -r '.ssh_host_keys // empty' <<< "$SECRETS")
+          if [ -n "$STORED_HOST_KEYS" ]; then
+            RELAY_HOST_KEYS=$(awk -v relay="$RELAY_IP" '$1 == relay' <<< "$STORED_HOST_KEYS")
+            if [ -z "$RELAY_HOST_KEYS" ]; then
+              echo "::error::Missing pinned Relay key. Verify it through a trusted AWS channel before updating SSH trust."
+              exit 1
             fi
-            echo "  Attempt $i/30 - waiting 10s..."
-            sleep 10
-          done
-          if [ -z "$RELAY_HOST_KEYS" ]; then
-            echo "ERROR: Could not obtain relay host keys after 30 attempts."
-            echo "deploy-demo-v2 requires ssh_host_keys to be present in opennhp/demo;"
-            echo "failing here so the operator re-runs infra-demo apply rather than"
-            echo "discovering the missing field on the next deploy."
-            exit 1
+          else
+            echo "Waiting for relay to be reachable..."
+            RELAY_HOST_KEYS=""
+            for i in $(seq 1 30); do
+              if RELAY_HOST_KEYS=$(ssh-keyscan -T 5 "$RELAY_IP" 2>/dev/null) && [ -n "$RELAY_HOST_KEYS" ]; then
+                echo "Host keys obtained from relay $RELAY_IP"
+                break
+              fi
+              echo "  Attempt $i/30 - waiting 10s..."
+              sleep 10
+            done
+            if [ -z "$RELAY_HOST_KEYS" ]; then
+              echo "ERROR: Could not obtain relay host keys after 30 attempts."
+              echo "deploy-demo-v2 requires ssh_host_keys to be present in opennhp/demo;"
+              echo "Complete initial SSH trust setup before running deploy-demo-v2."
+              exit 1
+            fi
+
           fi
 
           # Trust the relay for the jump, then ssh-keyscan the private hosts
@@ -533,6 +613,12 @@ jobs:
           echo "$RELAY_HOST_KEYS" > "$RELAY_KNOWN"
 
           SSH_OPTS="-i $SSH_KEY_TMP -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RELAY_KNOWN -o BatchMode=yes"
+          if [ -n "$STORED_HOST_KEYS" ] && ! ssh -i "$SSH_KEY_TMP" \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RELAY_KNOWN" \
+            -o BatchMode=yes -o ConnectTimeout=10 ec2-user@"$RELAY_IP" true; then
+            echo "::error::Pinned Relay SSH check failed. Follow the Relay maintenance procedure in terraform/demo/RUNBOOK.md."
+            exit 1
+          fi
           # Allow the relay userdata to install + start sshd on targets.
           scan_via_relay() {
             local ip=$1
@@ -552,7 +638,7 @@ jobs:
           AC_HOST_KEYS=$(scan_via_relay "$AC_PRIV" || true)
 
           if [ -z "$SERVER_HOST_KEYS" ] || [ -z "$AC_HOST_KEYS" ]; then
-            echo "ERROR: Failed to scan host keys for one or more hosts:"
+            echo "ERROR: Relay SSH trust or a private host key scan failed. Verify the pinned Relay key before retrying."
             echo "  server ($SERVER_PRIV), ac ($AC_PRIV)"
             exit 1
           fi

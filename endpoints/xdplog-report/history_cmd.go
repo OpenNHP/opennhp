@@ -59,7 +59,7 @@ var (
 	// assigns to every country and area it lists are regions, not
 	// countries. The old name is still matched so a copy of the site
 	// published before the rename still yields a snapshot.
-	totalNumberRe = regexp.MustCompile(`const NHP_TOTAL_ATTACK_(BLOCKED|SOURCE_IPS|REGIONS|COUNTRIES) = (\d+);`)
+	totalNumberRe = regexp.MustCompile(`(?:const|var) NHP_TOTAL_ATTACK_(BLOCKED|SOURCE_IPS|REGIONS|COUNTRIES) = (\d+);`)
 	// countingStartRe pulls the counting start out of totalnumber.js.
 	countingStartRe = regexp.MustCompile(`// Counting starts: (\d{4}-\d{2}-\d{2}) \(UTC\)\.`)
 	// sourceNameRe is what a source directory name looks like. It is used to

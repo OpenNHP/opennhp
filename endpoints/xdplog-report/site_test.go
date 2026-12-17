@@ -393,7 +393,7 @@ func TestSitePartialFlag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(page), `<span class="tag tag-warn">partial</span>`) {
+	if !strings.Contains(string(page), `<span class="tag tag-warn">in progress · updated `) {
 		t.Errorf("index.html is missing the partial chip for %s", today)
 	}
 }
@@ -1231,7 +1231,7 @@ func TestTotalNumberJS(t *testing.T) {
 	}
 	body := string(b)
 	want := indexTotalFromJSON(t, out)
-	if !strings.Contains(body, fmt.Sprintf("const NHP_TOTAL_ATTACK_BLOCKED = %d;", want)) {
+	if !strings.Contains(body, fmt.Sprintf("var NHP_TOTAL_ATTACK_BLOCKED = %d;", want)) {
 		t.Errorf("totalnumber.js does not export the index total (%d):\n%s", want, body)
 	}
 	if !strings.Contains(body, "Counting starts: "+siteDay1) {
@@ -1715,7 +1715,7 @@ func readTotalNumbers(t *testing.T, out string) map[string]int {
 	return got
 }
 
-var rangeConstants = regexp.MustCompile(`const (NHP_[A-Z_]+) = (\d+);`)
+var rangeConstants = regexp.MustCompile(`(?:const|var) (NHP_[A-Z_]+) = (\d+);`)
 
 // TestDayFactsRoundTrip pins the per-day sidecar encoding. The counts it
 // carries are the ones totalnumber.js publishes, so a decode that silently
@@ -1946,7 +1946,7 @@ func TestTotalNumberJSPublishesTheRegionConstant(t *testing.T) {
 	runSiteCmd(t, logs, out, "-state", statePath, "-geo-csv", "testdata/geo.csv")
 
 	body := string(readArtifact(t, out, "totalnumber.js"))
-	if !strings.Contains(body, "const NHP_TOTAL_ATTACK_REGIONS = ") {
+	if !strings.Contains(body, "var NHP_TOTAL_ATTACK_REGIONS = ") {
 		t.Errorf("totalnumber.js missing the region constant:\n%s", body)
 	}
 	// The old name must be gone, not merely unused: a file that still

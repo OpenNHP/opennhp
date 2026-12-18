@@ -79,12 +79,20 @@ def expiring_plans(bucket):
     raise ValueError('Current and noncurrent private plans require automatic expiry')
 
 
+def canonical_state(state):
+    # Terraform can emit the same check records in a different order on each pull.
+    # Keep every record, including duplicates, and all nested order intact.
+    if isinstance(state.get('check_results'), list):
+        state = {**state, 'check_results': sorted(state['check_results'], key=canonical)}
+    return canonical(state)
+
+
 def custody():
     return {
         'source': os.environ['GITHUB_SHA'],
         'terraform': json.loads(command('terraform', 'version', '-json'))['terraform_version'],
         'providers': digest(Path('.terraform.lock.hcl').read_bytes()),
-        'state': digest(canonical(json.loads(command('terraform', 'state', 'pull')))),
+        'state': digest(canonical_state(json.loads(command('terraform', 'state', 'pull')))),
         'secret_version': aws('secretsmanager', 'get-secret-value', '--secret-id', 'opennhp/demo',
                               '--query', '{version:VersionId}')['version'],
         'ports': [os.environ['OPEN_ALL_PORTS'], os.environ['OPEN_AC_ALL_PORTS']],

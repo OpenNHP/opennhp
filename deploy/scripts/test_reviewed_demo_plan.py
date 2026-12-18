@@ -29,6 +29,23 @@ class ReviewedPlanTest(unittest.TestCase):
         self.ref = {'run': '123', 'attempt': '1', 'version': 'manifest-version',
                     'sha256': plan.digest(self.data)}
 
+    def test_state_only_normalizes_top_level_check_order(self):
+        a = {'config_addr': 'var.a', 'status': 'pass', 'objects': ['x', 'y']}
+        b = {'config_addr': 'var.b', 'status': 'pass'}
+        state = {'serial': 65, 'lineage': 'example', 'check_results': [b, a],
+                 'resources': [{'values': [1, 2]}]}
+        baseline = plan.canonical_state(state)
+        self.assertEqual(baseline, plan.canonical_state({**state, 'check_results': [a, b]}))
+        self.assertEqual(state['check_results'], [b, a])
+        for delta in ({'check_results': [a]}, {'check_results': [a, b, a]},
+                      {'check_results': [a, {**b, 'status': 'fail'}]},
+                      {'check_results': [b, {**a, 'objects': ['y', 'x']}]},
+                      {'serial': 66}, {'lineage': 'other'}, {'resources': [{'values': [2, 1]}]}):
+            with self.subTest(delta=delta):
+                self.assertNotEqual(baseline, plan.canonical_state({**state, **delta}))
+        for unchanged in ({}, {'check_results': None}, {'check_results': []}):
+            self.assertEqual(plan.canonical_state(unchanged), plan.canonical(unchanged))
+
     def test_exact_reviewed_manifest(self):
         self.assertEqual(plan.checked_manifest(self.data, self.ref, self.custody), self.manifest)
         self.assertEqual(plan.reference(json.dumps(self.ref)), self.ref)

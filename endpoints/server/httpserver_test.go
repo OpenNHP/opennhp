@@ -488,12 +488,7 @@ func TestHttpServerStartMarksAPlainListenerRunning(t *testing.T) {
 	}
 }
 
-// A listener whose bind fails asynchronously must not keep claiming to be
-// running. updateHttpConfig only builds a replacement when IsRunning is
-// false, so a server stuck at true after a failed bind serves nothing and is
-// never retried: the daemon stays dark until someone cycles EnableHttp.
-// Clearing the flag lets the next http.toml reload retry, so freeing the port
-// is enough to recover.
+// A failed bind is reported before Start claims the listener is running.
 func TestHttpServerClearsRunningWhenTheBindFails(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
@@ -515,22 +510,16 @@ func TestHttpServerClearsRunningWhenTheBindFails(t *testing.T) {
 		EnableHttp:     true,
 		HttpListenIp:   "127.0.0.1",
 		HttpListenPort: port,
-	}); err != nil {
-		t.Fatalf("Start: %v", err)
+	}); err == nil {
+		hs.Stop()
+		t.Fatal("Start succeeded despite an occupied port")
 	}
-	t.Cleanup(hs.Stop)
-
-	deadline := time.Now().Add(10 * time.Second)
-	for hs.IsRunning() {
-		if time.Now().After(deadline) {
-			t.Fatal("HttpServer still reports IsRunning() after the bind failed; " +
-				"updateHttpConfig will never build a replacement")
-		}
-		time.Sleep(20 * time.Millisecond)
+	if hs.IsRunning() {
+		t.Fatal("failed bind reports running")
 	}
 }
 
-// A clean Stop must not go through the failure path: ListenAndServe returns
+// A clean Stop must not go through the failure path: Serve returns
 // http.ErrServerClosed then, and treating that as a failure would have the
 // listener goroutine race Stop's own bookkeeping.
 func TestHttpServerStopIsNotTreatedAsAFailedBind(t *testing.T) {

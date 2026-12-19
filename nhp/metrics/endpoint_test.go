@@ -85,6 +85,32 @@ func TestHealthzReports503WhenNotRunning(t *testing.T) {
 	}
 }
 
+func TestHealthzReportsOptionalHTTPListenerFailureWithoutRestartSignal(t *testing.T) {
+	listener := "disabled"
+	ep, err := StartEndpoint(
+		Config{Enabled: true, ListenIp: "127.0.0.1"},
+		EndpointOptions{Registry: NewRegistry(), IsRunning: func() bool { return true }, HTTPListenerStatus: func() string { return listener }},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ep.Stop()
+	base := "http://" + ep.Addr() + "/healthz"
+	if body := httpGet(t, base); !strings.Contains(body, `"http_listener":"disabled"`) {
+		t.Fatalf("disabled listener: %s", body)
+	}
+	listener = "failed"
+	resp, err := http.Get(base) //nolint:gosec // test-only localhost URL
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"http_listener":"failed"`) {
+		t.Fatalf("failed listener: %d %s", resp.StatusCode, body)
+	}
+}
+
 // TestEndpointRejectsNonGET: POST /metrics is refused.
 func TestEndpointRejectsNonGET(t *testing.T) {
 	ep, err := StartEndpoint(Config{Enabled: true, ListenIp: "127.0.0.1", ListenPort: 0}, EndpointOptions{Registry: NewRegistry()})

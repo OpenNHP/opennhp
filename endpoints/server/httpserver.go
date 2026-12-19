@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
+	"errors"
 	"fmt"
 	"html/template"
 	"io/fs"
@@ -28,12 +30,15 @@ import (
 	"github.com/OpenNHP/opennhp/nhp/version"
 )
 
+var errTLSCertificate = errors.New("TLS enabled but certificate configuration is unusable")
+
 type HttpServer struct {
 	id         string
 	udpServer  *UdpServer
 	httpServer *http.Server
 	ginEngine  *gin.Engine
 	listenAddr *net.TCPAddr
+	listener   net.Listener
 	config     *HttpConfig
 	storage    *storageState
 
@@ -44,8 +49,10 @@ type HttpServer struct {
 	// listener goroutine starts, and read-only afterwards.
 	trustedProxies []string
 
-	wg      sync.WaitGroup
-	running atomic.Bool
+	wg         sync.WaitGroup
+	running    atomic.Bool
+	stopOnce   sync.Once
+	tlsEnabled bool
 
 	// signals
 	signals struct {
@@ -56,12 +63,10 @@ type HttpServer struct {
 // Note HttpServer must be started after starting UdpServer, when log and config have been setup
 func (hs *HttpServer) Start(us *UdpServer, hc *HttpConfig) error {
 	hs.id = time.Now().Format("2006-01-02 15:04:05")
-	log.Info("==================================================")
-	log.Info("===  HttpServer (%s) started  ===", hs.id)
-	log.Info("==================================================")
 
 	hs.udpServer = us
 	hs.config = hc
+	hs.tlsEnabled = hc.EnableTLS
 
 	ipStr := hc.HttpListenIp
 	var netIP net.IP
@@ -82,6 +87,16 @@ func (hs *HttpServer) Start(us *UdpServer, hc *HttpConfig) error {
 	hs.listenAddr = &net.TCPAddr{
 		IP:   netIP,
 		Port: listenPort,
+	}
+	var pair tls.Certificate
+	if hc.EnableTLS {
+		certFilePath := filepath.Join(ExeDirPath, hc.TLSCertFile)
+		keyFilePath := filepath.Join(ExeDirPath, hc.TLSKeyFile)
+		var err error
+		pair, err = tls.LoadX509KeyPair(certFilePath, keyFilePath)
+		if err != nil {
+			return fmt.Errorf("%w: %w", errTLSCertificate, err)
+		}
 	}
 
 	hs.signals.stop = make(chan struct{})
@@ -136,6 +151,18 @@ func (hs *HttpServer) Start(us *UdpServer, hc *HttpConfig) error {
 		WriteTimeout: time.Duration(hc.WriteTimeoutMs) * time.Millisecond,
 		IdleTimeout:  time.Duration(hc.IdleTimeoutMs) * time.Millisecond,
 	}
+	if hc.EnableTLS {
+		hs.httpServer.TLSConfig = &tls.Config{Certificates: []tls.Certificate{pair}}
+	}
+	listener, err := net.Listen("tcp", hs.httpServer.Addr)
+	if err != nil {
+		return fmt.Errorf("HTTP listener bind: %w", err)
+	}
+	hs.listenAddr = listener.Addr().(*net.TCPAddr)
+	hs.listener = listener
+	log.Info("==================================================")
+	log.Info("===  HttpServer (%s) started  ===", hs.id)
+	log.Info("==================================================")
 
 	// Mark the server running before either listener goroutine starts, not
 	// after -- the TLS branch below returns from inside its own `if`, so a
@@ -150,42 +177,36 @@ func (hs *HttpServer) Start(us *UdpServer, hc *HttpConfig) error {
 	// http.toml files actually ship (EnableTLS = true).
 	//
 	// The flag means "this HttpServer owns a listener goroutine", which is
-	// true from here on in all three paths (TLS, TLS with missing cert files
-	// falling through, plain HTTP). The store also orders the trustedProxies
-	// write above ahead of any cross-goroutine read of it.
+	// true from here on in both paths (TLS and plain HTTP). The store also
+	// orders the trustedProxies write above ahead of any cross-goroutine read.
 	// wg.Add before the flag, not after: Stop observes running, then blocks on
 	// wg.Wait(). Storing the flag first leaves a window where a Stop from the
 	// etcd watcher could sail past a counter this goroutine has not yet
 	// incremented. The order below makes that impossible.
 	hs.wg.Add(1)
 	hs.running.Store(true)
+	us.setHTTPListenerStatus(hs, "running")
 
 	if hc.EnableTLS {
-		certFilePath := filepath.Join(ExeDirPath, hc.TLSCertFile)
-		keyFilePath := filepath.Join(ExeDirPath, hc.TLSKeyFile)
-		_, err1 := os.Stat(certFilePath)
-		_, err2 := os.Stat(keyFilePath)
-		if err1 == nil && err2 == nil {
-			go func() {
-				defer hs.wg.Done()
-				log.Info("Listening https on %s", hs.listenAddr.String())
-				var err = hs.httpServer.ListenAndServeTLS(certFilePath, keyFilePath)
-				if err != nil && err != http.ErrServerClosed {
-					log.Error("https server close error: %v", err)
-					hs.listenerFailed(err)
-				}
-			}()
+		go func() {
+			defer hs.wg.Done()
+			defer listener.Close() // ServeTLS can fail before Serve takes ownership.
+			log.Info("Listening https on %s", hs.listenAddr.String())
+			var err = hs.httpServer.ServeTLS(listener, "", "")
+			if err != nil && err != http.ErrServerClosed {
+				hs.listenerFailed(err)
+			}
+		}()
 
-			return nil
-		}
+		return nil
 	}
 
 	go func() {
 		defer hs.wg.Done()
+		defer listener.Close()
 		log.Info("Listening http on %s", hs.listenAddr.String())
-		var err = hs.httpServer.ListenAndServe()
+		var err = hs.httpServer.Serve(listener)
 		if err != nil && err != http.ErrServerClosed {
-			log.Error("http server close error: %v", err)
 			hs.listenerFailed(err)
 		}
 	}()
@@ -198,33 +219,34 @@ func (hs *HttpServer) Start(us *UdpServer, hc *HttpConfig) error {
 // waiting for all goroutines to finish, and logging a message indicating
 // that the HttpServer has been stopped.
 func (hs *HttpServer) Stop() {
-	if !hs.running.Load() {
-		// already stopped, do nothing
-		return
-	}
-
-	hs.running.Store(false)
-	close(hs.signals.stop)
-	ctx, cancel := context.WithTimeout(context.Background(), 5500*time.Millisecond)
-	_ = hs.httpServer.Shutdown(ctx)
-
-	hs.wg.Wait()
-	cancel()
-	cancel = nil
-	log.Info("==================================================")
-	log.Info("===  HttpServer (%s) stopped  ===", hs.id)
-	log.Info("==================================================")
+	hs.stopOnce.Do(func() {
+		hs.running.Store(false)
+		if hs.signals.stop != nil {
+			close(hs.signals.stop)
+		}
+		if hs.httpServer != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5500*time.Millisecond)
+			if err := hs.httpServer.Shutdown(ctx); err != nil {
+				log.Warning("HTTP listener graceful shutdown: %v; closing remaining connections", err)
+				_ = hs.httpServer.Close()
+			}
+			cancel()
+		}
+		if hs.listener != nil {
+			_ = hs.listener.Close()
+		}
+		hs.wg.Wait()
+	})
 }
 
 func (hs *HttpServer) IsRunning() bool {
 	return hs.running.Load()
 }
 
-// listenerFailed clears the running flag after ListenAndServe{,TLS} returns
-// something other than a clean shutdown -- a port already in use, an
-// unreadable key, a fatal accept error.
+// listenerFailed clears the running flag if Serve or ServeTLS exits with
+// an error after the port and certificate have been checked synchronously.
 //
-// Without this, a bind that fails asynchronously leaves an HttpServer that
+// Without this, an asynchronous serving failure leaves an HttpServer that
 // claims to be running and serves nothing: updateHttpConfig sees IsRunning
 // and never builds a replacement, so the daemon stays dark until someone
 // cycles EnableHttp. Clearing it lets the next http.toml reload retry the
@@ -235,7 +257,9 @@ func (hs *HttpServer) IsRunning() bool {
 // would race with this store.
 func (hs *HttpServer) listenerFailed(err error) {
 	hs.running.Store(false)
-	log.Error("HttpServer (%s) is no longer listening; the next http config reload will retry: %v", hs.id, err)
+	if hs.udpServer.markHTTPListenerFailed(hs) {
+		log.Critical("HTTP listener failed and is unavailable; UDP remains active. The next http config reload will retry: %v", err)
+	}
 }
 
 // applyTrustedProxies pins which network origins nhp-serverd will believe

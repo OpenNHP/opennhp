@@ -445,7 +445,9 @@ func printServerInfo(us *server.UdpServer) {
 
 	// Display HTTP status
 	httpPort, httpEnabled := us.GetHttpPort()
-	if httpEnabled {
+	if us.GetHTTPListenerStatus() == "failed" {
+		fmt.Printf("  %sHTTP:%s       %sunavailable (see critical log)%s\n", colorBlue, colorReset, colorYellow, colorReset)
+	} else if httpEnabled {
 		fmt.Printf("  %sHTTP Port:%s  %s%d%s (TLS: %s)\n", colorBlue, colorReset, colorCyan, httpPort, colorReset, us.GetHttpTLSStatus())
 	} else {
 		fmt.Printf("  %sHTTP:%s       %sdisabled%s\n", colorBlue, colorReset, colorDim, colorReset)

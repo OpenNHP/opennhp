@@ -91,6 +91,15 @@ func TestHealthzEndpoint(t *testing.T) {
 	if !strings.Contains(body, `"status":"ok"`) || !strings.Contains(body, `"uptime_s"`) {
 		t.Errorf("unexpected healthz body: %s", body)
 	}
+	if !strings.Contains(body, `"http_listener":"disabled"`) {
+		t.Errorf("unconfigured listener status: %s", body)
+	}
+	s.setHTTPListenerStatus(nil, "failed")
+	rec = httptest.NewRecorder()
+	ms.handleHealthz(rec, httptest.NewRequest("GET", "/healthz", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"http_listener":"failed"`) {
+		t.Errorf("failed listener must not fail UDP liveness: %d %s", rec.Code, rec.Body.String())
+	}
 	// Version/commit must NOT be exposed on the liveness probe (fingerprinting).
 	if strings.Contains(body, `"version"`) || strings.Contains(body, `"commit"`) {
 		t.Errorf("healthz must not leak version/commit: %s", body)

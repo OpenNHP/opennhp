@@ -347,13 +347,28 @@ fi
 # address into a region. It is optional on purpose: the database is licensed
 # from MaxMind, so it is uploaded by hand rather than shipped by the deploy,
 # and a host without one still builds a correct site — it just publishes no
-# region counts. XDPSTATS_GEO_MMDB overrides the path for a local run.
-GEO_MMDB="${XDPSTATS_GEO_MMDB:-/home/ec2-user/GeoLite2-City_20251226/GeoLite2-City.mmdb}"
-if [ -r "$GEO_MMDB" ]; then
+# region counts. XDPSTATS_GEO_MMDB pins the path; otherwise the newest
+# readable database under /home/ec2-user/GeoLite2-City_*/ is used, so
+# unpacking a newer build into its own dated directory keeps working instead
+# of silently falling back to "no GeoIP".
+GEO_MMDB="${XDPSTATS_GEO_MMDB:-}"
+if [ -z "$GEO_MMDB" ]; then
+  shopt -s nullglob
+  cands=(/home/ec2-user/GeoLite2-City_*/GeoLite2-City.mmdb)
+  shopt -u nullglob
+  # The glob expands in lexicographic order, which for the dated directories
+  # MaxMind ships is build order: the last readable candidate is the newest.
+  for c in ${cands[@]+"${cands[@]}"}; do
+    if [ -r "$c" ]; then
+      GEO_MMDB="$c"
+    fi
+  done
+fi
+if [ -n "$GEO_MMDB" ] && [ -r "$GEO_MMDB" ]; then
   SITE_ARGS+=("-geo-mmdb" "$GEO_MMDB")
   log "info" "GeoIP enabled from $GEO_MMDB"
 else
-  log "info" "no GeoIP database at $GEO_MMDB; region table and region totals stay empty"
+  log "error" "no readable GeoLite2-City database under /home/ec2-user/GeoLite2-City_*/ (or XDPSTATS_GEO_MMDB); region table and region totals stay empty"
 fi
 
 # The history snapshot carries the days the collector's cache no longer

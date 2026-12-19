@@ -238,3 +238,5 @@ Released under the [Apache 2.0 License](LICENSE).
 - Email: [support@opennhp.org](mailto:support@opennhp.org)
 - Discord: [Join our Discord](https://discord.gg/CpyVmspx5x)
 - Website: [https://opennhp.org](https://opennhp.org)
+
+See [CLAUDE.md](CLAUDE.md) for build, review, and contribution guidance.

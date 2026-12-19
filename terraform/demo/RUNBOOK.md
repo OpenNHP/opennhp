@@ -1993,25 +1993,28 @@ know the new keys: it re-renders those page-only days with an empty region
 column (their numbers are unaffected). Redeploying the current release
 restores the column; nothing has to be deleted by hand.
 
-**GeoIP.** The collector passes
-`-geo-mmdb /home/ec2-user/GeoLite2-City_20251226/GeoLite2-City.mmdb` to
-`xdplog-report site` when that file is readable, and logs which way it went
-(`GeoIP enabled from …` / `no GeoIP database at …`). MaxMind's licence means
-the database is **not** shipped by `deploy-xdpstats` — unpack it on the relay
-by hand (`/home/ec2-user/GeoLite2-City_<builddate>/GeoLite2-City.mmdb`, and
-keep the path: the collector looks at that exact one, overridable with
-`XDPSTATS_GEO_MMDB`). Every published day then gains a region table and the
+**GeoIP.** The collector passes `-geo-mmdb <path>` to `xdplog-report site`
+when a database is readable, and logs which way it went (`GeoIP enabled from …`
+/ `no readable GeoLite2-City database under …`). MaxMind's licence means the
+database is **not** shipped by `deploy-xdpstats` — unpack it on the relay by
+hand as `/home/ec2-user/GeoLite2-City_<builddate>/GeoLite2-City.mmdb`. The
+collector takes `XDPSTATS_GEO_MMDB` when it is set, and otherwise the newest
+readable `/home/ec2-user/GeoLite2-City_*/GeoLite2-City.mmdb` (the dated
+directories sort in build order), so unpacking a newer build into its own
+directory keeps working. Every published day then gains a region table and the
 region total starts filling in. Installing it re-analyzes the days already
 published — each day records the geo source it was built with, and their raw
 logs have not changed, so nothing else would mark them stale. Expect one full
 day rewrite in the first run after the database appears. A day whose raw log
 has already aged out of `xdpstats/raw` cannot be re-analyzed and keeps the
 attribution it was published with; removing the database later never triggers
-a rebuild for the same reason. After replacing the file with a newer GeoLite2
-build, run `sudo -u ec2-user /usr/local/bin/xdplog-report site -logs
+a rebuild for the same reason, and a `-force` rebuild (which every deploy
+runs) without a database now keeps each day's existing regions instead of
+erasing them. After replacing the file with a newer GeoLite2 build, the next
+collector run picks it up and re-derives attribution; to force it immediately,
+run `sudo -u ec2-user /usr/local/bin/xdplog-report site -logs
 /home/ec2-user/xdpstats/raw -out /var/www/stats -state
-/home/ec2-user/xdpstats/state.json -geo-mmdb <new path> -force` to re-derive
-attribution; without `-force` the new database applies to days as they change.
+/home/ec2-user/xdpstats/state.json -geo-mmdb <new path> -force`.
 
 **Where the all-time source and region counts come from.** Not from
 `index.json`: `unique_attack_ips` is a per-day count, and an address that

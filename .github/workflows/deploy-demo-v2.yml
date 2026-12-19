@@ -4410,6 +4410,14 @@ jobs:
             echo "ERROR: implausible region total: $regions (there are ~250 ISO 3166-1 alpha-2 codes)" >&2
             exit 1
           fi
+          # A zero is not an error -- a host without the hand-uploaded
+          # GeoLite2 database legitimately publishes no regions -- but it is
+          # the figure this site is most often asked about, so the deploy
+          # says out loud that nothing was attributed to a region and why.
+          if [ "$regions" -eq 0 ]; then
+            echo "WARNING: the published region total is 0; no published day was analyzed with a GeoIP database (GeoLite2 is uploaded by hand, see terraform/demo/RUNBOOK.md)" >&2
+            printf '%s\n' "$run_log" | grep -i "geoip" >&2 || true
+          fi
 
           # The figures the site now publishes, in the job summary: they are
           # what the deploy changed. The region total is the union over the

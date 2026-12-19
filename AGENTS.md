@@ -281,7 +281,7 @@ and confirm `Verify the XDP ingress filter attached` is green, then
 `infra-demo apply`, which returns the security group exactly to udp/knock-port +
 tcp/22 from the relay SG; recovery of an unfiltered host is still
 `aws ec2 reboot-instances`. `aws_instance.{server,ac,relay}` carry
-`ignore_changes = [ami]` so a later image-pin change does not replace a live host; change
+`ignore_changes = [user_data, ami]` so bootstrap edits do not stop/start a live host and a later image-pin change does not replace a live host; change
 an AMI deliberately with `terraform apply -replace=aws_instance.<x>`, one host
 at a time (see `terraform/demo/RUNBOOK.md`).
 
@@ -326,7 +326,7 @@ Instead, the drop-in adds
 `ExecStartPre=+/sbin/sysctl -q -w net.ipv4.ip_unprivileged_port_start=443`
 and writes `/etc/sysctl.d/99-nhp-server.conf` for persistence; the same line
 is in `terraform/demo/userdata/server.sh` for new hosts, and the two must
-stay in sync (see the `ignore_changes = [user_data]` note in `CLAUDE.md`).
+stay in sync (see the `ignore_changes = [user_data, ami]` note in `CLAUDE.md`).
 The XDP filter allows only the knock port and whitelisted SSH, so widening
 the unprivileged-port range to 443 does not broaden the host's exposure
 beyond what the filter already permits.
@@ -355,7 +355,7 @@ run (triggered by the `deploy-demo-v2` workflow).
 | `ssh_deploy_public_key` | derived in CI via `ssh-keygen -y` and passed as `TF_VAR_deploy_public_key` | `aws_key_pair.deploy` → `ec2-user` authorized keys |
 | `ssh_host_keys` | `infra-demo` workflow on `apply` | CI `known_hosts` for strict host key checking |
 | `stats_collector_ssh_private_key` | `scripts/generate-nhp-keys.sh` (idempotent; ed25519 via `ssh-keygen -t ed25519 -N ""`) | relay host's `~/.ssh/stats_collector_key` (installed by `deploy-xdpstats`); used by `xdpstats-collect.sh` to pull from nhp-server |
-| `stats_collector_ssh_public_key` | same | nhp-server's `~ec2-user/.ssh/authorized_keys` (appended by `deploy-server` with `command=…/nhp-xdplog-export.sh`,no-*); verified to match the private half before install |
+| `stats_collector_ssh_public_key` | same | nhp-server's `~ec2-user/.ssh/authorized_keys` (appended by `deploy-server` with `from=<relay IP>,restrict,command=…/nhp-xdplog-export.sh`); verified to match the private half before install |
 
 > Cluster 2 has been decommissioned. The corresponding fields
 > (`nhp_jsagent2_*`, `nhp_server2_*`, `nhp_ac2_*`) used to be listed here
@@ -542,12 +542,19 @@ by the deploy) and says so in the collect log either way.
 - **Server (writer)**: `nhp-serverd` keeps writing the daily log as it always
   has. Same 0600 mode, same `[NHP-DROP]` / `[NHP-STAT]` / `[NHP-SCAN]` lines.
 - **Server (exporter)**: `deploy/scripts/nhp-xdplog-export.sh` is the SSH
-  *forced command* attached to the `stats_collector_ssh_public_key` entry in
-  `/home/ec2-user/.ssh/authorized_keys` (the path sshd reads, not
-  `~/nhp-server/.ssh/...`). It accepts only `list` and `get <YYYY-MM-DD>`;
-  anything else (shell, scp, sftp, paths with `/`, malformed dates) is
-  rejected at the script. The `#` marker goes on its own line above the entry
-  — sshd treats a line *starting* with `#` as a comment.
+  *forced command* attached to a dedicated ed25519 public key in
+  `/home/ec2-user/.ssh/authorized_keys` (the path sshd reads — not
+  `~/nhp-server/.ssh/...`, which nothing looks at). It accepts only `list`
+  (print date/size/mtime), `get <YYYY-MM-DD>` (stream one log to stdout), and
+  `snapshot` (the fixed root-owned aggregate sampler; no arbitrary arguments);
+  anything else (shell, scp, sftp, paths with `/`, dates that don't match
+  `^\d{4}-\d{2}-\d{2}$`) is rejected at the script. The matching private key
+  is `stats_collector_ssh_private_key` in `opennhp/demo`; the public half is
+  installed by `deploy-server` with
+  `from="<relay private IP>",restrict,command=".../nhp-xdplog-export.sh"`.
+  The descriptive `#` marker sits on its OWN
+  line above the entry, because sshd reads any line *starting* with `#` as a
+  comment and would otherwise never authorize the key.
 - **Relay (collector)**: a systemd timer (`deploy/scripts/xdpstats.timer`,
   `OnCalendar=*-*-* 00:20:00 UTC`, `Persistent=true`) runs
   `xdpstats-collect.sh`, which calls `ssh -i ~/.ssh/stats_collector_key -o

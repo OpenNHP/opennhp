@@ -4239,6 +4239,7 @@ jobs:
           ssh $SSH_OPTS $TARGET "touch $REMOTE_DIR/collect.log && chmod 0640 $REMOTE_DIR/collect.log"
 
       - name: Install the GeoLite2-City database from S3
+        id: geoip_install
         env:
           RELAY_IP: ${{ needs.configure.outputs.relay_public_ip }}
           TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
@@ -4273,7 +4274,10 @@ jobs:
           #   the collector takes the lexicographically newest readable
           #   /home/ec2-user/GeoLite2-City_*/GeoLite2-City.mmdb, so an older
           #   directory only costs disk space. Pruning them is deliberately
-          #   left out of this change.
+          #   left out of this change. The "adopted by the collector" check in
+          #   the next step is what keeps that from hiding a stale database: it
+          #   compares the path the collector used with the path exported
+          #   below, so a shadowing directory fails the deploy.
           #
           # What the remote verification actually checks:
           #   the reader the collector uses (oschwald/maxminddb) opens a
@@ -4411,7 +4415,19 @@ jobs:
              echo \"installed \$INSTALLED (\$SIZE bytes)\"")
           printf '%s\n' "$REMOTE_OUT"
 
-          # ---- 5. Report ---------------------------------------------------
+          # ---- 5. Hand the installed path to the next step ------------------
+          # "First run + sanity check" has to prove that the collector adopted
+          # *this* database, not merely that some database was readable: the
+          # collector logs "GeoIP enabled from <path>" for any readable file,
+          # so a path pinned through XDPSTATS_GEO_MMDB or a newer dated
+          # directory would otherwise pass a check that only looks for the
+          # line. The path is exported as a step output and compared exactly.
+          GEOIP_INSTALLED_PATH="/home/$DEPLOY_USER/$GEOIP_DIR/GeoLite2-City.mmdb"
+          {
+            echo "installed_path=$GEOIP_INSTALLED_PATH"
+          } >> "$GITHUB_OUTPUT"
+
+          # ---- 6. Report ---------------------------------------------------
           SIZE=$(printf '%s\n' "$REMOTE_OUT" | sed -n 's/.*(\([0-9][0-9]*\) bytes).*/\1/p' | tail -n 1)
           {
             echo "### GeoLite2-City database installed on the relay"
@@ -4419,7 +4435,7 @@ jobs:
             echo "| Item | Value |"
             echo "| --- | --- |"
             echo "| S3 object | \`$GEOIP_URI\` |"
-            echo "| Installed path | \`/home/$DEPLOY_USER/$GEOIP_DIR/GeoLite2-City.mmdb\` |"
+            echo "| Installed path | \`$GEOIP_INSTALLED_PATH\` |"
             echo "| Size | ${SIZE:-?} bytes |"
             echo
           } >> "$GITHUB_STEP_SUMMARY"
@@ -4427,6 +4443,9 @@ jobs:
       - name: First run + sanity check the site is reachable
         env:
           RELAY_IP: ${{ needs.configure.outputs.relay_public_ip }}
+          # The exact path the previous step installed, so the check below can
+          # demand that path and not just "some readable database".
+          GEOIP_INSTALLED_PATH: ${{ steps.geoip_install.outputs.installed_path }}
         run: |
           set -euo pipefail
           SSH_OPTS="-i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o BatchMode=yes"
@@ -4530,23 +4549,47 @@ jobs:
           esac
 
           # 1b. The GeoIP database this job installed was actually adopted by the
-          #     collector. The step above installs it before this one runs, so a run
-          #     whose log has no "GeoIP enabled from" line means the database was
-          #     installed but not used -- XDPSTATS_GEO_MMDB pinned somewhere else, or
-          #     a different (newer) dated directory shadowed it. This is a hard
-          #     failure: the whole point of installing the database in the pipeline
-          #     is that a missing one can no longer pass silently.
-          case "$run_log" in
-            *"GeoIP enabled from"*)
-              printf '%s\n' "$run_log" | grep -F 'GeoIP enabled from' | tail -n 1
-              ;;
-            *)
-              echo "ERROR: this job installed the GeoLite2-City database, but the collector did not use it (no 'GeoIP enabled from' line); check XDPSTATS_GEO_MMDB and the collector's GeoIP log lines" >&2
-              echo "--- the lines this run wrote to the collect log ---" >&2
-              printf '%s\n' "$run_log" | tail -n 40 >&2
-              exit 1
-              ;;
-          esac
+          #     collector. The step above installs it before this one runs and
+          #     exports the exact path it installed to (GEOIP_INSTALLED_PATH).
+          #
+          #     The collector logs "GeoIP enabled from <path>" for ANY readable
+          #     database, so the presence of that line alone proves only that
+          #     some database was found. The check therefore compares the path
+          #     the collector used with the path this job installed, and fails
+          #     when they differ: XDPSTATS_GEO_MMDB pinned somewhere else, or a
+          #     newer dated directory shadowing the installed one (which is
+          #     also what a rollback of GEOIP_S3_KEY to an older build looks
+          #     like, since older directories are never pruned). It fails too
+          #     when there is no line at all, i.e. no readable database.
+          #
+          #     This is a hard failure: the whole point of installing the
+          #     database in the pipeline is that a missing one — or a deploy
+          #     that quietly publishes with a different one — can no longer
+          #     pass silently.
+          if [ -z "${GEOIP_INSTALLED_PATH:-}" ]; then
+            echo "ERROR: the install step did not report an installed GeoLite2-City path; the 'adopted by the collector' check cannot be made" >&2
+            exit 1
+          fi
+          geoip_line=$(printf '%s\n' "$run_log" | grep -F 'GeoIP enabled from' | tail -n 1 || true)
+          if [ -z "$geoip_line" ]; then
+            echo "ERROR: this job installed the GeoLite2-City database at '$GEOIP_INSTALLED_PATH', but the collector did not use it (no 'GeoIP enabled from' line); check XDPSTATS_GEO_MMDB and the collector's GeoIP log lines" >&2
+            echo "--- the lines this run wrote to the collect log ---" >&2
+            printf '%s\n' "$run_log" | tail -n 40 >&2
+            exit 1
+          fi
+          echo "collector: $geoip_line"
+          # Everything after the last "GeoIP enabled from " is the path the
+          # collector passed to xdplog-report; trailing whitespace is stripped
+          # so the comparison is on the path alone.
+          geoip_used=$(printf '%s\n' "$geoip_line" | sed -e 's/.*GeoIP enabled from //' -e 's/[[:space:]]*$//')
+          if [ "$geoip_used" != "$GEOIP_INSTALLED_PATH" ]; then
+            echo "ERROR: the collector used a different GeoLite2-City database than the one this deploy installed" >&2
+            echo "  installed by this job: $GEOIP_INSTALLED_PATH" >&2
+            echo "  used by the collector: $geoip_used" >&2
+            echo "  Either XDPSTATS_GEO_MMDB pins another path, or a newer GeoLite2-City_* directory shadows the installed one (the collector takes the lexicographically newest readable database and older directories are never pruned). Point XDPSTATS_GEO_MMDB at the installed path, remove the shadowing directory, or set GEOIP_S3_KEY to the build the collector is meant to use." >&2
+            exit 1
+          fi
+          echo "collector: the installed GeoLite2-City database was adopted ($GEOIP_INSTALLED_PATH)"
 
           # 2. The published index was rewritten. The site's own line says
           #    the index was written; the file's timestamp says the file

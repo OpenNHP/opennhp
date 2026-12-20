@@ -2057,10 +2057,21 @@ for the string `MaxMind.com MMDB metadata`, which no MaxMind database
 contains. `oschwald/maxminddb` — the reader behind `xdplog-report` — looks for
 `\xAB\xCD\xEFMaxMind.com` and nothing more. The `First run` step fails the
 deploy as well when the collector did
-not adopt the installed database — its log for this run has no `GeoIP enabled
-from` line (for example `XDPSTATS_GEO_MMDB` points somewhere else, or a newer
-hand-unpacked dated directory shadowed the installed one; the step prints the
-path it actually used). Re-upload the object (the state bucket is versioned)
+not adopt **the database this deploy installed**. The install step exports the
+exact path it installed (`/home/ec2-user/GeoLite2-City_<builddate>/GeoLite2-City.mmdb`,
+step output `installed_path`), and the check takes the path out of the last
+`GeoIP enabled from <path>` line the run wrote and fails unless the two are
+identical. It therefore catches both cases the collector's own selection can
+produce: `XDPSTATS_GEO_MMDB` pinned at a different readable file, and a newer
+dated directory shadowing the installed one — which is also what a rollback of
+`GEOIP_S3_KEY` to an older build looks like, since older directories are never
+pruned, so the lexicographically newer one keeps winning. The error prints both
+paths; recover by pointing `XDPSTATS_GEO_MMDB` at the installed path, removing
+the shadowing directory, or setting `GEOIP_S3_KEY` to the build the collector is
+meant to use. (Looking only for the `GeoIP enabled from` line is *not* enough:
+the collector writes it for any readable database, so a run using a different
+one would pass.) A run with no such line at all — no readable database — fails
+the same way. Re-upload the object (the state bucket is versioned)
 and re-run the deploy to recover.
 
 **Where the all-time source and region counts come from.** Not from

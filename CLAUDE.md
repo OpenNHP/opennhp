@@ -281,9 +281,7 @@ and confirm `Verify the XDP ingress filter attached` is green, then
 `infra-demo apply`, which returns the security group exactly to udp/knock-port +
 tcp/22 from the relay SG; recovery of an unfiltered host is still
 `aws ec2 reboot-instances`. `aws_instance.{server,ac,relay}` carry
-`ignore_changes = [user_data, ami]` so bootstrap edits do not stop/start a live host and a later image-pin change does not replace a live host; change
-an AMI deliberately with `terraform apply -replace=aws_instance.<x>`, one host
-at a time (see `terraform/demo/RUNBOOK.md`).
+`ignore_changes = [user_data, ami]` so bootstrap edits do not stop/start a live host and a later image-pin change does not replace a live host. Use the reviewed `relay_maintenance` path only after recovery and SSH continuity are verified. Follow `terraform/demo/RUNBOOK.md`.
 
 **All-ports exposure on the AC (deliberate).** `aws_security_group.ac` is opened
 the same way, under `var.ac_open_all_ports` (the `infra-demo` `open_ac_all_ports`
@@ -797,10 +795,16 @@ re-analyzes the days already published instead of leaving the region total
 at whatever the days after the install saw. The reverse is deliberately not a
 trigger: a day whose raw log has aged out can never get its attribution back,
 so taking a database away must not wipe what a published day already has.
-`deploy/scripts/xdpstats-collect.sh` passes
-`-geo-mmdb /home/ec2-user/GeoLite2-City_20251226/GeoLite2-City.mmdb` when that
-file is readable (MaxMind's license means it is uploaded by hand, not shipped
-by the deploy) and says so in the collect log either way.
+`deploy/scripts/xdpstats-collect.sh` passes `-geo-mmdb <path>` when a database
+is readable (the `deploy-xdpstats` job downloads and installs it from the
+private S3 bucket `s3://$TF_STATE_BUCKET/demo/GeoLite2-City_<builddate>.tar.gz`;
+MaxMind's license means it is never committed to the repository and never
+included in a build artifact) and says so in the collect log either way. The path is
+`XDPSTATS_GEO_MMDB` when set, otherwise the newest readable
+`/home/ec2-user/GeoLite2-City_*/GeoLite2-City.mmdb`, so unpacking a newer
+build into its own dated directory keeps working. A `-force` rebuild without
+a database (every deploy runs one) keeps each day's existing regions in its
+facts file instead of erasing them.
 
 **Data flow**
 

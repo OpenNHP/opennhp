@@ -1087,7 +1087,7 @@ func TestHistoryGeneratorFromIndexJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	totalsPath := filepath.Join(dir, "totalnumber.js")
-	totalsBody := totalNumberJS(hist.Blocked, hist.Sources, hist.Regions, hist.Since, historyBaseline{}, nil)
+	totalsBody := totalNumberJS(hist.Blocked, hist.Sources, hist.Regions, hist.Since, historyBaseline{}, nil, false)
 	if err = os.WriteFile(totalsPath, []byte(totalsBody), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -1125,7 +1125,7 @@ func TestHistoryGeneratorRefusesAnIndexWithHistoryRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	totals := filepath.Join(dir, "totalnumber.js")
-	if err = os.WriteFile(totals, []byte(totalNumberJS(10, 1, 1, "2026-10-16", historyBaseline{}, nil)), 0o644); err != nil {
+	if err = os.WriteFile(totals, []byte(totalNumberJS(10, 1, 1, "2026-10-16", historyBaseline{}, nil, false)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 

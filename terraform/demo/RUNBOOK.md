@@ -2000,7 +2000,9 @@ when a database is readable, and logs which way it went (`GeoIP enabled from …
 downloads `s3://$TF_STATE_BUCKET/demo/GeoLite2-City_<builddate>.tar.gz` (the
 object key is the workflow's top-level `env` `GEOIP_S3_KEY`; the bucket name is
 the `TF_STATE_BUCKET` repository variable, never hard-coded), validates the
-archive's manifest, and installs it on the relay as
+archive's manifest, decompresses the member when the database was packed
+gzip-compressed under the plain `GeoLite2-City.mmdb` name, and installs it on
+the relay as
 `/home/ec2-user/GeoLite2-City_<builddate>/GeoLite2-City.mmdb` (directory `0700`,
 file `0600`, owner `ec2-user`, replaced atomically via a temporary file and
 `mv -f`). MaxMind's licence means the database is never committed to the
@@ -2047,7 +2049,13 @@ object is missing, when the deploy role cannot read it, when the archive's
 manifest is rejected (an absolute path, a `..` member, or anything other than
 exactly one `GeoLite2-City.mmdb`), or when the installed file fails the remote
 check (not readable, smaller than 1 MiB, or without the MaxMind MMDB metadata
-marker). The `First run` step fails the deploy as well when the collector did
+marker — that last one prints the file's size, its first 32 bytes and
+`file`'s verdict, because the first deploy after this step was added failed
+exactly there: the archive's `GeoLite2-City.mmdb` was not a plain MMDB file.
+A gzip-compressed member is now decompressed during the install; anything
+else that is not an MMDB database still fails, and the log says what the file
+is so the object can be re-uploaded). The `First run` step fails the deploy as
+well when the collector did
 not adopt the installed database — its log for this run has no `GeoIP enabled
 from` line (for example `XDPSTATS_GEO_MMDB` points somewhere else, or a newer
 hand-unpacked dated directory shadowed the installed one; the step prints the

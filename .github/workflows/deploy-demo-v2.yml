@@ -4275,16 +4275,17 @@ jobs:
           #   directory only costs disk space. Pruning them is deliberately
           #   left out of this change.
           #
-          # Why the database is normalized before it is installed:
-          #   the first run of this step failed on the verification below
-          #   because the archive's GeoLite2-City.mmdb did not carry the
-          #   MaxMind MMDB metadata marker. Packing the database
-          #   gzip-compressed under the plain .mmdb name is the usual way for
-          #   that to happen, so a member that starts with the gzip magic is
-          #   decompressed into the file that gets installed. Anything else
-          #   is left untouched and fails the verification, which now prints
-          #   the size, the first bytes and `file`'s verdict so the object can
-          #   be identified from the log alone.
+          # What the remote verification actually checks:
+          #   the reader the collector uses (oschwald/maxminddb) opens a
+          #   database by looking for its metadata start marker, the bytes
+          #   0xAB 0xCD 0xEF followed by "MaxMind.com", near the end of the
+          #   file. This step looks for exactly that byte sequence in the last
+          #   1 MiB, as hex, so nothing depends on grep's handling of binary
+          #   input. It is worth being precise about: the first version of
+          #   this check searched for the string "MaxMind.com MMDB metadata",
+          #   which no MaxMind database contains — every deploy failed on a
+          #   perfectly good 63 MB GeoLite2-City file. The marker is
+          #   "MaxMind.com" and nothing more.
 
           # ---- 0. Validate the inputs before anything is touched -----------
           # The key is interpolated into a remote shell command below, so it
@@ -4375,8 +4376,13 @@ jobs:
                  echo \"ERROR: \$1 is only \$VSIZE bytes; that is not a GeoLite2-City database\" >&2; \
                  return 1; \
                fi; \
-               if ! LC_ALL=C grep -aq 'MaxMind.com MMDB metadata' \"\$1\"; then \
-                 echo \"ERROR: \$1 does not carry the MaxMind MMDB metadata marker; it is not a MaxMind database\" >&2; \
+               HEX=\"\$WORK/marker.hex\"; \
+               if ! tail -c 1048576 \"\$1\" | od -An -v -tx1 | tr -d ' \n' > \"\$HEX\"; then \
+                 echo \"ERROR: cannot read \$1\" >&2; \
+                 return 1; \
+               fi; \
+               if ! LC_ALL=C grep -q 'abcdef4d61784d696e642e636f6d' \"\$HEX\"; then \
+                 echo \"ERROR: \$1 does not carry the MaxMind DB metadata start marker (0xAB 0xCD 0xEF followed by 'MaxMind.com') in its last 1 MiB; it is not a MaxMind database\" >&2; \
                  echo \"  size: \$VSIZE bytes\" >&2; \
                  echo \"  first 32 bytes: \$(od -An -tx1 -N32 \"\$1\" | tr -s ' ')\" >&2; \
                  if command -v file >/dev/null 2>&1; then echo \"  file: \$(file -b \"\$1\")\" >&2; fi; \
@@ -4391,16 +4397,9 @@ jobs:
                exit 1; \
              fi; \
              MMDB=\$(find \"\$WORK\" -type f -name 'GeoLite2-City.mmdb' -print -quit); \
-             SRC=\"\$MMDB\"; \
-             MAGIC=\$(od -An -tx1 -N2 \"\$SRC\" | tr -d ' \n'); \
-             if [ \"\$MAGIC\" = \"1f8b\" ]; then \
-               echo \"note: the archive's GeoLite2-City.mmdb is gzip-compressed; decompressing it before install\"; \
-               gzip -dc \"\$SRC\" > \"\$WORK/GeoLite2-City.mmdb.plain\" || { echo \"ERROR: cannot decompress the archive's GeoLite2-City.mmdb\" >&2; exit 1; }; \
-               SRC=\"\$WORK/GeoLite2-City.mmdb.plain\"; \
-             fi; \
              install -d -m 0700 \"\$HOME/$GEOIP_DIR\"; \
              NEW=\"\$HOME/$GEOIP_DIR/.GeoLite2-City.mmdb.new\"; \
-             install -m 0600 \"\$SRC\" \"\$NEW\"; \
+             install -m 0600 \"\$MMDB\" \"\$NEW\"; \
              verify \"\$NEW\" || exit 1; \
              mv -f \"\$NEW\" \"\$HOME/$GEOIP_DIR/GeoLite2-City.mmdb\"; \
              for f in COPYRIGHT.txt LICENSE.txt; do \

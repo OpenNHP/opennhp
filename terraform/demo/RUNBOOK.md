@@ -1995,9 +1995,18 @@ restores the column; nothing has to be deleted by hand.
 
 **GeoIP.** The collector passes `-geo-mmdb <path>` to `xdplog-report site`
 when a database is readable, and logs which way it went (`GeoIP enabled from …`
-/ `no readable GeoLite2-City database under …`). MaxMind's licence means the
-database is **not** shipped by `deploy-xdpstats` — unpack it on the relay by
-hand as `/home/ec2-user/GeoLite2-City_<builddate>/GeoLite2-City.mmdb`. The
+/ `no readable GeoLite2-City database under …`). The database is installed by
+`deploy-xdpstats`: its `Install the GeoLite2-City database from S3` step
+downloads `s3://$TF_STATE_BUCKET/demo/GeoLite2-City_<builddate>.tar.gz` (the
+object key is the workflow's top-level `env` `GEOIP_S3_KEY`; the bucket name is
+the `TF_STATE_BUCKET` repository variable, never hard-coded), validates the
+archive's manifest, and installs it on the relay as
+`/home/ec2-user/GeoLite2-City_<builddate>/GeoLite2-City.mmdb` (directory `0700`,
+file `0600`, owner `ec2-user`, replaced atomically via a temporary file and
+`mv -f`). MaxMind's licence means the database is never committed to the
+repository, never included in a build artifact and never placed in a public
+bucket: it only travels private bucket → the runner's temporary disk → the
+relay. The
 collector takes `XDPSTATS_GEO_MMDB` when it is set, and otherwise the newest
 readable `/home/ec2-user/GeoLite2-City_*/GeoLite2-City.mmdb` (the dated
 directories sort in build order), so unpacking a newer build into its own
@@ -2015,6 +2024,35 @@ collector run picks it up and re-derives attribution; to force it immediately,
 run `sudo -u ec2-user /usr/local/bin/xdplog-report site -logs
 /home/ec2-user/xdpstats/raw -out /var/www/stats -state
 /home/ec2-user/xdpstats/state.json -geo-mmdb <new path> -force`.
+
+*Moving to a newer GeoLite2 build.* Upload the new tarball to the same bucket
+under the same `demo/` prefix, change the single `GEOIP_S3_KEY` line in
+`.github/workflows/deploy-demo-v2.yml`, and run the deploy: the step installs
+it into its own dated directory, and the collector picks the newest readable
+dated directory (lexicographic order is build order for the dated directories
+MaxMind ships) without any further change. A new build changes the recorded
+geo source, which marks every published day stale, so the next run
+re-analyzes and rewrites every page and the index — that full rewrite is
+expected. A day whose raw log has already been pruned from `xdpstats/raw`
+(older than 90 days) cannot be re-attributed and keeps the facts it was
+published with. Older `GeoLite2-City_*` directories are deliberately **not**
+removed by the deploy, so disk usage grows by one database per build; pruning
+them is a later improvement.
+
+*What a failure looks like.* The database is now pipeline-managed, so a
+missing one fails the deploy instead of silently publishing an empty region
+table. `Install the GeoLite2-City database from S3` fails — and the deploy goes
+red, before the forced rebuild, so the site is not rebuilt — when the S3
+object is missing, when the deploy role cannot read it, when the archive's
+manifest is rejected (an absolute path, a `..` member, or anything other than
+exactly one `GeoLite2-City.mmdb`), or when the installed file fails the remote
+check (not readable, smaller than 1 MiB, or without the MaxMind MMDB metadata
+marker). The `First run` step fails the deploy as well when the collector did
+not adopt the installed database — its log for this run has no `GeoIP enabled
+from` line (for example `XDPSTATS_GEO_MMDB` points somewhere else, or a newer
+hand-unpacked dated directory shadowed the installed one; the step prints the
+path it actually used). Re-upload the object (the state bucket is versioned)
+and re-run the deploy to recover.
 
 **Where the all-time source and region counts come from.** Not from
 `index.json`: `unique_attack_ips` is a per-day count, and an address that

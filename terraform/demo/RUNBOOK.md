@@ -1,5 +1,53 @@
 # Demo Terraform Runbook
 
+## Isolated Server or AC rehearsal
+
+Use **Demo Infrastructure** for one candidate at a time. Reserve the window
+through cleanup. The public subnet assigns a temporary address. The candidate
+uses the existing deploy public key and startup template. Its separate security
+group permits outbound TCP 443 and has no inbound rules. It has no instance
+role, service address, or DNS record. Live hosts have wider outbound access.
+If a package download fails, check the mirror protocol before you diagnose a
+kernel fault. Keep the outbound restriction in place. Do not direct customer traffic to it.
+
+**Emergency port rollback during a rehearsal.** If a live filter detaches,
+keep the candidate. Revoke any temporary candidate SSH rule first. Select
+`keep-server` for a Server candidate or `keep-ac` for an AC candidate, regardless
+of which live filter failed. If a failed launch left only the candidate group,
+verify that no candidate instance exists in state or EC2. Use
+`keep-group-server` or `keep-group-ac` for that group instead. Untick the affected live port option or both
+options. Keep the other settings unchanged. Retain, review and apply the exact
+plan in one cycle. Require removal of only the four broad rules per affected
+group. Check the live rules immediately. All existing candidate resources must stay
+unchanged. Do not wait for candidate cleanup to close live ports.
+
+1. Select `plan`, `retain_plan` and `rehearsal=server` or `ac`. Set both port
+   inputs to the current live values. Keep CA sync and Relay operations off.
+2. Review the private binary and JSON as for any retained plan. Require only
+   one new rehearsal group and one new rehearsal instance. Check the owned
+   image, startup controls, encrypted root and group binding. Check all live
+   resources and outputs for changes. Stop if any change.
+3. Use `apply` with the same commit, role and port settings, the exact
+   `reviewed_plan` reference and confirmation. Record the instance, volume,
+   group and interface IDs. The live SSH trust record must stay unchanged.
+4. Verify host keys independently before SSH. Use only separately authorized
+   temporary SSH access on the candidate group. Check cloud-init, the running
+   and default kernel, owning RPM, boot files, containment and MPTCP policy.
+   A boot does not prove service recovery. Do not copy live credentials or
+   start a duplicate service identity on a networked host.
+5. Remove temporary access and verify zero ingress. Repeat the retained plan,
+   full review and exact apply with `remove-server` or `remove-ac`. Require
+   deletion of only the recorded instance and group, or only the group if
+   launch failed before instance creation. Verify removal of the instance,
+   root volume, network interface and group. Check live hosts and addresses.
+
+If a step fails, reconcile actual resources and state before continuing.
+Never use a default apply or a stack destroy for cleanup. The workflow rejects
+ordinary plans that could remove an active candidate. This includes automatic
+push plans and stack destroy. Regenerate retained plans from earlier commits before use.
+Update the rehearsal image and rendered startup
+hashes in the plan check when you review an image or startup change.
+
 ## Stealth CA Security Model
 
 The demo infrastructure includes a "stealth CA" for signing certificates for
@@ -1543,6 +1591,7 @@ the results with `scripts/xdp-attack-report.sh`.
   the daemon; if that residual exposure stops being acceptable, either narrow
   the SG around deploys or pin the XDP link (which contradicts the
   "detach on error" invariant and needs its own decision).
+- During a rehearsal, use the emergency port rollback in **Isolated Server or AC rehearsal** above.
 - **Rollback** is `server_open_all_ports = false` and `infra-demo apply`. The
   security group returns exactly to udp/knock-port + tcp/22 from the relay SG.
   Nothing on the host changes; the telemetry stays and just counts less.
@@ -1631,6 +1680,7 @@ scan-report knobs are set.
   log. The exact per-class totals stay in the `[NHP-STAT]` lines and are never
   approximated: a line that was not written is a packet that was still
   counted.
+- During a rehearsal, use the emergency port rollback in **Isolated Server or AC rehearsal** above.
 - **Rollback** is unticking `open_ac_all_ports` and running `infra-demo apply`.
   The group returns exactly to tcp/443 + the knock port + tcp/22 from the relay
   SG. Nothing on the host changes; the telemetry stays and just counts less.
@@ -1943,25 +1993,86 @@ know the new keys: it re-renders those page-only days with an empty region
 column (their numbers are unaffected). Redeploying the current release
 restores the column; nothing has to be deleted by hand.
 
-**GeoIP.** The collector passes
-`-geo-mmdb /home/ec2-user/GeoLite2-City_20251226/GeoLite2-City.mmdb` to
-`xdplog-report site` when that file is readable, and logs which way it went
-(`GeoIP enabled from …` / `no GeoIP database at …`). MaxMind's licence means
-the database is **not** shipped by `deploy-xdpstats` — unpack it on the relay
-by hand (`/home/ec2-user/GeoLite2-City_<builddate>/GeoLite2-City.mmdb`, and
-keep the path: the collector looks at that exact one, overridable with
-`XDPSTATS_GEO_MMDB`). Every published day then gains a region table and the
+**GeoIP.** The collector passes `-geo-mmdb <path>` to `xdplog-report site`
+when a database is readable, and logs which way it went (`GeoIP enabled from …`
+/ `no readable GeoLite2-City database under …`). The database is installed by
+`deploy-xdpstats`: its `Install the GeoLite2-City database from S3` step
+downloads `s3://$TF_STATE_BUCKET/demo/GeoLite2-City_<builddate>.tar.gz` (the
+object key is the workflow's top-level `env` `GEOIP_S3_KEY`; the bucket name is
+the `TF_STATE_BUCKET` repository variable, never hard-coded), validates the
+archive's manifest, and installs it on
+the relay as
+`/home/ec2-user/GeoLite2-City_<builddate>/GeoLite2-City.mmdb` (directory `0700`,
+file `0600`, owner `ec2-user`, replaced atomically via a temporary file and
+`mv -f`). MaxMind's licence means the database is never committed to the
+repository, never included in a build artifact and never placed in a public
+bucket: it only travels private bucket → the runner's temporary disk → the
+relay. The
+collector takes `XDPSTATS_GEO_MMDB` when it is set, and otherwise the newest
+readable `/home/ec2-user/GeoLite2-City_*/GeoLite2-City.mmdb` (the dated
+directories sort in build order), so unpacking a newer build into its own
+directory keeps working. Every published day then gains a region table and the
 region total starts filling in. Installing it re-analyzes the days already
 published — each day records the geo source it was built with, and their raw
 logs have not changed, so nothing else would mark them stale. Expect one full
 day rewrite in the first run after the database appears. A day whose raw log
 has already aged out of `xdpstats/raw` cannot be re-analyzed and keeps the
 attribution it was published with; removing the database later never triggers
-a rebuild for the same reason. After replacing the file with a newer GeoLite2
-build, run `sudo -u ec2-user /usr/local/bin/xdplog-report site -logs
+a rebuild for the same reason, and a `-force` rebuild (which every deploy
+runs) without a database now keeps each day's existing regions instead of
+erasing them. After replacing the file with a newer GeoLite2 build, the next
+collector run picks it up and re-derives attribution; to force it immediately,
+run `sudo -u ec2-user /usr/local/bin/xdplog-report site -logs
 /home/ec2-user/xdpstats/raw -out /var/www/stats -state
-/home/ec2-user/xdpstats/state.json -geo-mmdb <new path> -force` to re-derive
-attribution; without `-force` the new database applies to days as they change.
+/home/ec2-user/xdpstats/state.json -geo-mmdb <new path> -force`.
+
+*Moving to a newer GeoLite2 build.* Upload the new tarball to the same bucket
+under the same `demo/` prefix, change the single `GEOIP_S3_KEY` line in
+`.github/workflows/deploy-demo-v2.yml`, and run the deploy: the step installs
+it into its own dated directory, and the collector picks the newest readable
+dated directory (lexicographic order is build order for the dated directories
+MaxMind ships) without any further change. A new build changes the recorded
+geo source, which marks every published day stale, so the next run
+re-analyzes and rewrites every page and the index — that full rewrite is
+expected. A day whose raw log has already been pruned from `xdpstats/raw`
+(older than 90 days) cannot be re-attributed and keeps the facts it was
+published with. Older `GeoLite2-City_*` directories are deliberately **not**
+removed by the deploy, so disk usage grows by one database per build; pruning
+them is a later improvement.
+
+*What a failure looks like.* The database is now pipeline-managed, so a
+missing one fails the deploy instead of silently publishing an empty region
+table. `Install the GeoLite2-City database from S3` fails — and the deploy goes
+red, before the forced rebuild, so the site is not rebuilt — when the S3
+object is missing, when the deploy role cannot read it, when the archive's
+manifest is rejected (an absolute path, a `..` member, or anything other than
+exactly one `GeoLite2-City.mmdb`), or when the installed file fails the remote
+check: not readable, smaller than 1 MiB, or without the metadata start marker
+the reader looks for — the bytes `0xAB 0xCD 0xEF` followed by `MaxMind.com`,
+searched as hex in the file's last 1 MiB. That last check prints the file's
+size, its first 32 bytes and `file`'s verdict when it fires. It is worth
+knowing what that marker is: the first deploy after this step was added failed
+on a perfectly good 63 MB GeoLite2-City database, because the check searched
+for the string `MaxMind.com MMDB metadata`, which no MaxMind database
+contains. `oschwald/maxminddb` — the reader behind `xdplog-report` — looks for
+`\xAB\xCD\xEFMaxMind.com` and nothing more. The `First run` step fails the
+deploy as well when the collector did
+not adopt **the database this deploy installed**. The install step exports the
+exact path it installed (`/home/ec2-user/GeoLite2-City_<builddate>/GeoLite2-City.mmdb`,
+step output `installed_path`), and the check takes the path out of the last
+`GeoIP enabled from <path>` line the run wrote and fails unless the two are
+identical. It therefore catches both cases the collector's own selection can
+produce: `XDPSTATS_GEO_MMDB` pinned at a different readable file, and a newer
+dated directory shadowing the installed one — which is also what a rollback of
+`GEOIP_S3_KEY` to an older build looks like, since older directories are never
+pruned, so the lexicographically newer one keeps winning. The error prints both
+paths; recover by pointing `XDPSTATS_GEO_MMDB` at the installed path, removing
+the shadowing directory, or setting `GEOIP_S3_KEY` to the build the collector is
+meant to use. (Looking only for the `GeoIP enabled from` line is *not* enough:
+the collector writes it for any readable database, so a run using a different
+one would pass.) A run with no such line at all — no readable database — fails
+the same way. Re-upload the object (the state bucket is versioned)
+and re-run the deploy to recover.
 
 **Where the all-time source and region counts come from.** Not from
 `index.json`: `unique_attack_ips` is a per-day count, and an address that

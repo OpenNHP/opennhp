@@ -2053,6 +2053,68 @@ func TestGeoRemovalKeepsPublishedAttribution(t *testing.T) {
 	}
 }
 
+// TestForcedRebuildWithoutGeoKeepsRegions pins the same rule on the forced
+// path, which is the one that actually runs in production: every deploy
+// rebuilds the site with -force. Without a geo source a forced rebuild
+// re-analyzes every cached day and would write an empty region set over the
+// one an earlier run derived — and the raw log ages out of the collector's
+// cache, so the facts file is the last copy of that attribution.
+func TestForcedRebuildWithoutGeoKeepsRegions(t *testing.T) {
+	logs, out := stageTestdata(t)
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	runSiteCmd(t, logs, out, "-state", statePath, "-geo-csv", "testdata/geo.csv")
+	if n := readTotalNumbers(t, out)["NHP_TOTAL_ATTACK_REGIONS"]; n != 1 {
+		t.Fatalf("regions = %d before the forced rebuild, want 1", n)
+	}
+
+	var buf bytes.Buffer
+	args := []string{"site", "-logs", logs, "-out", out, "-top", "20", "-state", statePath, "-force"}
+	if err := run(args, &buf); err != nil {
+		t.Fatalf("forced rebuild without a geo source: %v\n%s", err, buf.String())
+	}
+
+	if n := readTotalNumbers(t, out)["NHP_TOTAL_ATTACK_REGIONS"]; n != 1 {
+		t.Errorf("regions = %d after a forced rebuild with no geo source, want 1 (kept)", n)
+	}
+	if !strings.Contains(buf.String(), "no geo source; kept ") {
+		t.Errorf("the run did not report keeping the existing regions:\n%s", buf.String())
+	}
+	_, regions, err := readDayFacts(dayFactsPath(statePath, "server", siteDay1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(regions) != 1 || regions[0] != "AU" {
+		t.Errorf("day facts regions = %v after a forced rebuild with no geo source, want [AU]", regions)
+	}
+}
+
+// TestForcedRebuildWithGeoStillUpdatesRegions is the other half: keeping the
+// old attribution applies only when the run has no geo source at all. A
+// forced rebuild that does have one still re-derives every day's regions from
+// it, so a swapped database reaches the published totals.
+func TestForcedRebuildWithGeoStillUpdatesRegions(t *testing.T) {
+	logs, out := stageTestdata(t)
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	runSiteCmd(t, logs, out, "-state", statePath, "-geo-csv", "testdata/geo.csv")
+
+	geoCSV := filepath.Join(t.TempDir(), "geo.csv")
+	if err := os.WriteFile(geoCSV, []byte("cidr,region,city\n203.0.113.0/24,CN,Beijing\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runSiteCmd(t, logs, out, "-state", statePath, "-geo-csv", geoCSV, "-force")
+
+	_, regions, err := readDayFacts(dayFactsPath(statePath, "server", siteDay1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(regions) != 1 || regions[0] != "CN" {
+		t.Errorf("day facts regions = %v after a forced rebuild with a new geo source, want [CN]", regions)
+	}
+	if n := readTotalNumbers(t, out)["NHP_TOTAL_ATTACK_REGIONS"]; n != 1 {
+		t.Errorf("regions = %d after a forced rebuild with a new geo source, want 1", n)
+	}
+}
+
 // TestUnpublishRemovesFacts covers the -since floor moving forward. The day's
 // pages come down and its state entry is dropped; leaving its fact file would
 // keep its attackers in the all-time source count for a day the index no

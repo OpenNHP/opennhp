@@ -33,7 +33,9 @@
 #      the last line, gzips, and writes the cache atomically.
 #   4. Runs `xdplog-report site` to rebuild the static site from the cache,
 #      passing -geo-mmdb when the GeoLite2 database is present on the relay
-#      and -history when the history snapshot is present beside the state.
+#      (installed on the relay by the deploy-xdpstats job from S3, or unpacked
+#      by hand to the same path) and -history when the history snapshot is
+#      present beside the state.
 #      With -f (or XDPSTATS_SITE_FORCE=1) it also passes -force, which
 #      re-analyzes every cached day and rewrites every page.
 #   5. Prunes raw cache files older than 90 days.
@@ -345,9 +347,11 @@ fi
 # ---- rebuild site -----------------------------------------------------------
 # GeoLite2-City, if it has been unpacked on the relay, is what turns a source
 # address into a region. It is optional on purpose: the database is licensed
-# from MaxMind, so it is uploaded by hand rather than shipped by the deploy,
-# and a host without one still builds a correct site — it just publishes no
-# region counts. XDPSTATS_GEO_MMDB pins the path; otherwise the newest
+# from MaxMind, so it is not shipped in the repo or the build artifacts;
+# deploy-xdpstats installs it from a private S3 bucket, and unpacking it by
+# hand to the same path still works. A host without one still builds a
+# correct site — it just publishes no region counts.
+# XDPSTATS_GEO_MMDB pins the path; otherwise the newest
 # readable database under /home/ec2-user/GeoLite2-City_*/ is used, so
 # unpacking a newer build into its own dated directory keeps working instead
 # of silently falling back to "no GeoIP".

@@ -4500,6 +4500,25 @@ jobs:
               ;;
           esac
 
+          # 1b. The GeoIP database this job installed was actually adopted by the
+          #     collector. The step above installs it before this one runs, so a run
+          #     whose log has no "GeoIP enabled from" line means the database was
+          #     installed but not used -- XDPSTATS_GEO_MMDB pinned somewhere else, or
+          #     a different (newer) dated directory shadowed it. This is a hard
+          #     failure: the whole point of installing the database in the pipeline
+          #     is that a missing one can no longer pass silently.
+          case "$run_log" in
+            *"GeoIP enabled from"*)
+              printf '%s\n' "$run_log" | grep -F 'GeoIP enabled from' | tail -n 1
+              ;;
+            *)
+              echo "ERROR: this job installed the GeoLite2-City database, but the collector did not use it (no 'GeoIP enabled from' line); check XDPSTATS_GEO_MMDB and the collector's GeoIP log lines" >&2
+              echo "--- the lines this run wrote to the collect log ---" >&2
+              printf '%s\n' "$run_log" | tail -n 40 >&2
+              exit 1
+              ;;
+          esac
+
           # 2. The published index was rewritten. The site's own line says
           #    the index was written; the file's timestamp says the file
           #    nginx serves was rewritten.
@@ -4576,12 +4595,15 @@ jobs:
             echo "ERROR: implausible region total: $regions (there are ~250 ISO 3166-1 alpha-2 codes)" >&2
             exit 1
           fi
-          # A zero is not an error -- a host without the hand-uploaded
-          # GeoLite2 database legitimately publishes no regions -- but it is
-          # the figure this site is most often asked about, so the deploy
-          # says out loud that nothing was attributed to a region and why.
+          # A zero is not an error -- this job installs the GeoLite2-City
+          # database from S3 before this run, but a day whose raw log has
+          # already aged out of the cache can never be re-attributed, and a
+          # site with no attributable public source address legitimately
+          # publishes no regions -- but it is the figure this site is most
+          # often asked about, so the deploy says out loud that nothing was
+          # attributed to a region and why.
           if [ "$regions" -eq 0 ]; then
-            echo "WARNING: the published region total is 0; no published day was analyzed with a GeoIP database (GeoLite2 is uploaded by hand, see terraform/demo/RUNBOOK.md)" >&2
+            echo "WARNING: the published region total is 0; no published day was analyzed with a GeoIP database (this job installs GeoLite2-City from S3 before this run — see the \"Install the GeoLite2-City database from S3\" step and terraform/demo/RUNBOOK.md §GeoIP)" >&2
             printf '%s\n' "$run_log" | grep -i "geoip" >&2 || true
           fi
 

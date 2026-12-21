@@ -410,7 +410,7 @@ func RequestOTP(req *common.NhpOTPRequest, helper *plugins.NhpServerPluginHelper
 		return err
 	}
 
-	log.Info("RequestOTP: otp[%s] sent to %s for user=%s device=%s", otpCode, emailAddr, req.Msg.UserId, req.Msg.DeviceId)
+	log.Info("RequestOTP: otp sent to %s for user=%s device=%s", emailAddr, req.Msg.UserId, req.Msg.DeviceId)
 	return nil
 }
 

@@ -698,7 +698,6 @@ func (s *UdpServer) HandleDHPDARMessage(ppd *core.PacketParserData) (err error) 
 	}
 
 	aakBytes, _ := json.Marshal(dsaMsg)
-	log.Debug("dagMsg:%s", (string)(aakBytes))
 	aakMd := &core.MsgData{
 		HeaderType:     core.NHP_DSA,
 		TransactionId:  transactionId,
@@ -803,7 +802,6 @@ func (s *UdpServer) HandleDHPDAVMessage(ppd *core.PacketParserData) (err error) 
 	}
 
 	aakBytes, _ := json.Marshal(dagMsg)
-	log.Debug("dagMsg:%s", (string)(aakBytes))
 	aakMd := &core.MsgData{
 		HeaderType:     core.NHP_DAG,
 		TransactionId:  transactionId,

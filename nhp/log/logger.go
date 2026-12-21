@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -222,6 +223,19 @@ type Logger struct {
 }
 
 // Function for use in Logger for discarding logged lines.
+// maxMessageLen limits one log message. Messages quote text chosen by remote
+// senders, such as user ids and parse errors, and without a limit a small
+// compressed packet could write a megabyte per line.
+const maxMessageLen = 8 * 1024
+
+func formatMessage(format string, args ...any) string {
+	msg := fmt.Sprintf(format, args...)
+	if len(msg) <= maxMessageLen {
+		return msg
+	}
+	return fmt.Sprintf("%s... (%d bytes, truncated)", strings.ToValidUTF8(msg[:maxMessageLen], ""), len(msg))
+}
+
 func BlackholeLogf(format string, args ...any) {}
 
 // NewLogger constructs a Logger that logs at the specified log l.logLevel and above.
@@ -268,42 +282,42 @@ func (l *Logger) initActions(prepend string) {
 	l.lgWrn = log.New(l.lw, prepend+" [Warning] ", flag)
 	l.Warning = func(format string, args ...any) {
 		if l.logLevel >= LogLevelError {
-			_ = l.lgWrn.Output(l.callDepth, fmt.Sprintf(format, args...))
+			_ = l.lgWrn.Output(l.callDepth, formatMessage(format, args...))
 		}
 	}
 
 	l.lgErr = log.New(l.lw, prepend+" [Error] ", flag)
 	l.Error = func(format string, args ...any) {
 		if l.logLevel >= LogLevelError {
-			_ = l.lgErr.Output(l.callDepth, fmt.Sprintf(format, args...))
+			_ = l.lgErr.Output(l.callDepth, formatMessage(format, args...))
 		}
 	}
 
 	l.lgCrt = log.New(l.lw, prepend+" [Critical] ", flag)
 	l.Critical = func(format string, args ...any) {
 		if l.logLevel >= LogLevelError {
-			_ = l.lgCrt.Output(l.callDepth, fmt.Sprintf(format, args...))
+			_ = l.lgCrt.Output(l.callDepth, formatMessage(format, args...))
 		}
 	}
 
 	l.lgEva = log.New(l.lwEvaluate, prepend+" [Evaluate] ", flag|log.Lmicroseconds)
 	l.Evaluate = func(format string, args ...any) {
 		if l.logLevel >= LogLevelError {
-			_ = l.lgEva.Output(l.callDepth, fmt.Sprintf(format, args...))
+			_ = l.lgEva.Output(l.callDepth, formatMessage(format, args...))
 		}
 	}
 
 	l.lgInf = log.New(l.lw, prepend+" [Info] ", flag)
 	l.Info = func(format string, args ...any) {
 		if l.logLevel >= LogLevelInfo {
-			_ = l.lgInf.Output(l.callDepth, fmt.Sprintf(format, args...))
+			_ = l.lgInf.Output(l.callDepth, formatMessage(format, args...))
 		}
 	}
 
 	l.lgSts = log.New(l.lw, prepend+" [Stats] ", flag)
 	l.Stats = func(format string, args ...any) {
 		if l.logLevel >= LogLevelInfo {
-			_ = l.lgSts.Output(l.callDepth, fmt.Sprintf(format, args...))
+			_ = l.lgSts.Output(l.callDepth, formatMessage(format, args...))
 		}
 	}
 
@@ -311,35 +325,35 @@ func (l *Logger) initActions(prepend string) {
 	l.lgAdt = log.New(l.lwAudit, prepend+" [Audit] ", flag)
 	l.Audit = func(format string, args ...any) {
 		if l.logLevel >= LogLevelAudit {
-			_ = l.lgAdt.Output(l.callDepth, fmt.Sprintf(format, args...))
+			_ = l.lgAdt.Output(l.callDepth, formatMessage(format, args...))
 		}
 	}
 
 	l.lgTrx = log.New(l.lwAudit, prepend+" [Transaction] ", flag)
 	l.Transaction = func(format string, args ...any) {
 		if l.logLevel >= LogLevelAudit {
-			_ = l.lgTrx.Output(l.callDepth, fmt.Sprintf(format, args...))
+			_ = l.lgTrx.Output(l.callDepth, formatMessage(format, args...))
 		}
 	}
 
 	l.lgDbg = log.New(l.lw, prepend+" [Debug] ", flag)
 	l.Debug = func(format string, args ...any) {
 		if l.logLevel >= LogLevelDebug {
-			_ = l.lgDbg.Output(l.callDepth, fmt.Sprintf(format, args...))
+			_ = l.lgDbg.Output(l.callDepth, formatMessage(format, args...))
 		}
 	}
 
 	l.lgVbs = log.New(l.lw, prepend+" [Verbose] ", flag)
 	l.Verbose = func(format string, args ...any) {
 		if l.logLevel >= LogLevelTrace {
-			_ = l.lgVbs.Output(l.callDepth, fmt.Sprintf(format, args...))
+			_ = l.lgVbs.Output(l.callDepth, formatMessage(format, args...))
 		}
 	}
 
 	l.lgTrc = log.New(l.lw, prepend+" [Trace] ", flag)
 	l.Trace = func(format string, args ...any) {
 		if l.logLevel >= LogLevelTrace {
-			_ = l.lgTrc.Output(l.callDepth, fmt.Sprintf(format, args...))
+			_ = l.lgTrc.Output(l.callDepth, formatMessage(format, args...))
 		}
 	}
 	l.isRunning = true

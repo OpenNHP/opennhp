@@ -1816,12 +1816,7 @@ func (a *UdpAgent) SendDARMsgToServer(server *core.UdpPeer, msg common.DARMsg) (
 			log.Error("Agent(%q#%d)[HandleDHPDAGMessage] failed to parse %s message: %v", common.TruncateDoIDForLog(drgMsg.DoId), serverPpd.SenderTrxId, core.HeaderTypeToString(serverPpd.HeaderType), err)
 			return false, dsaMsg
 		}
-		dsaMsgString, err := json.Marshal(dsaMsg)
-		if err != nil {
-			log.Error("Agent(%q) DSAMsg failed to parse message: %v", common.TruncateDoIDForLog(dsaMsg.DoId), err)
-			return false, dsaMsg
-		}
-		log.Info("SendDARMsgToServer response result: %v", dsaMsgString)
+		log.Info("SendDARMsgToServer response: DoId=%q errCode=%d", common.TruncateDoIDForLog(dsaMsg.DoId), dsaMsg.ErrCode)
 		if dsaMsg.ErrCode != 0 {
 			log.Error("SendDARMsgToServer send failed, error: %s", dsaMsg.ErrMsg)
 			return false, dsaMsg
@@ -1917,12 +1912,7 @@ func (a *UdpAgent) SendDAVMsgToServer(server *core.UdpPeer, msg common.DAVMsg) (
 			log.Error("Agent(%q#%d)[HandleDHPDAVMessage] failed to parse %s message: %v", common.TruncateDoIDForLog(davMsg.DoId), serverPpd.SenderTrxId, core.HeaderTypeToString(serverPpd.HeaderType), err)
 			return false, dagMsg
 		}
-		dagMsgString, err := json.Marshal(dagMsg)
-		if err != nil {
-			log.Error("Agent(%q) DAKMsg failed to parse message: %v", common.TruncateDoIDForLog(dagMsg.DoId), err)
-			return false, dagMsg
-		}
-		log.Info("SendDAVMsgToServer response result: %v", dagMsgString)
+		log.Info("SendDAVMsgToServer response: DoId=%q errCode=%d", common.TruncateDoIDForLog(dagMsg.DoId), dagMsg.ErrCode)
 		if dagMsg.ErrCode != 0 {
 			log.Error("SendDAVMsgToServer send failed, error: %s", dagMsg.ErrMsg)
 			return false, dagMsg

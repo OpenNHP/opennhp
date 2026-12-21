@@ -2066,7 +2066,7 @@ func (s *UdpServer) processACOperation(knkMsg *common.AgentKnockMsg, conn *ACCon
 	}
 
 	if artMsg.ErrCode != common.ErrSuccess.ErrorCode() {
-		log.Error("server-agent(%s@%s)-ac(%s#%d@%s)[processACOperation] response error: %+v", knkMsg.UserId, srcAddr.String(), conn.ACId, aopMd.TransactionId, acAddrStr, artMsg)
+		log.Error("server-agent(%s@%s)-ac(%s#%d@%s)[processACOperation] response error: %s %s", knkMsg.UserId, srcAddr.String(), conn.ACId, aopMd.TransactionId, acAddrStr, artMsg.ErrCode, artMsg.ErrMsg)
 		err = common.ErrACOperationFailed
 		return
 	}

@@ -531,7 +531,7 @@ The request carries the identity passed in these arguments. The agent's own knoc
 
 **Retrying.** The server ignores a packet sent less than about 20 ms after the previous one from the same agent, so a call made immediately after another one gets no reply: `nhp_agent_register` then returns `"50003"` after the full wait. Leave a short pause between calls, for example 100 ms, and do not retry at once after a refusal. `"50003"` does not say whether the server registered the key, because the request may have arrived and only the reply been lost; in that case a retry with the same code returns `"56003"` (code already used). Registering again with a new code is safe: with the built-in key store, registering the same key for the same user a second time changes nothing.
 
-**Logging.** At `logLevel` `1` and above the agent writes the body of every message it sends to `workingDir/logs/agent-evaluate-<date>.log` before encrypting it, and at `4` and above to `agent-<date>.log` as well. For these two calls that is the email and the user data, and for `nhp_agent_register` the one-time password as well. Pass `logLevel` `0`, which writes no log files, in a production build.
+**Logging.** The agent does not log message contents, so the email, the user data and the one-time password of these two calls are not written to its log files. It logs only the type and size of each message. Versions up to 1.1.0 wrote every message in full to `workingDir/logs/agent-evaluate-<date>.log` at `logLevel` `1` and above: with those, pass `logLevel` `0`, which writes no log files, in a production build, and delete old log files after upgrading.
 
 Both return a JSON string, which the caller frees with `nhp_free_cstring` (the iOS functions return a plain string):
 

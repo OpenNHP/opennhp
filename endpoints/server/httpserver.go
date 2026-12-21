@@ -25,6 +25,7 @@ import (
 	"github.com/OpenNHP/opennhp/nhp/core"
 	"github.com/OpenNHP/opennhp/nhp/log"
 	"github.com/OpenNHP/opennhp/nhp/plugins"
+	"github.com/OpenNHP/opennhp/nhp/utils"
 	"github.com/OpenNHP/opennhp/nhp/version"
 )
 
@@ -124,7 +125,7 @@ func (hs *HttpServer) Start(us *UdpServer, hc *HttpConfig) error {
 	store := cookie.NewStore(authKey, encKey)
 	hs.ginEngine.Use(sessions.Sessions("nhpsessions", store))
 	hs.ginEngine.Use(corsMiddleware())
-	hs.ginEngine.Use(gin.LoggerWithWriter(us.log.Writer()))
+	hs.ginEngine.Use(utils.AccessLog(us.log.Writer()))
 	hs.ginEngine.Use(gin.Recovery())
 
 	hs.initRouter()
@@ -460,7 +461,7 @@ func (hs *HttpServer) initRouter() {
 	pluginGrp.GET("/:aspid", func(ctx *gin.Context) {
 		var err error
 		aspId := ctx.Param("aspid")
-		log.Info("get plugins request. aspId: %s, query: %v", aspId, ctx.Request.URL.RawQuery)
+		log.Info("get plugins request. aspId: %s, action: %s", aspId, ctx.Query("action"))
 
 		if len(aspId) == 0 {
 			err = common.ErrUrlPathInvalid
@@ -484,7 +485,7 @@ func (hs *HttpServer) initRouter() {
 		// parse url parameters
 		aspId := ctx.Param("aspid")
 		resId := ctx.Param("resid")
-		log.Info("get plugins request. aspId: %s, resId: %s, query: %v", aspId, resId, ctx.Request.URL.RawQuery)
+		log.Info("get plugins request. aspId: %s, resId: %s", aspId, resId)
 
 		if len(aspId) == 0 {
 			log.Error("no aspId provided")

@@ -647,6 +647,12 @@ is what a tab and a search result show, `siteTitle` ("Invisible Server, Visible
 Attacks") is the heading and `og:title`. `og:image` points at `/og.png` in the
 web root, which has to exist there for social previews to render anything.
 
+The homepage subtitle also links out to `projectURL` (https://opennhp.org) and
+`datasetURL` (https://github.com/OpenNHP/nhp-dataset, where the raw logs are
+archived for research). These are the only other absolute URLs the test
+accepts, and only as an `<a href>`: navigation, never fetched. The same URL
+anywhere else (a `<script src>`, an `<img>`) still fails.
+
 **Publishing floor.** `xdplog-report site` publishes nothing before `-since`
 (default `2026-10-16`, `defaultSiteSince` in `site.go`): those days get no
 detail page, no index row, and no share of the total. The XDP filter was

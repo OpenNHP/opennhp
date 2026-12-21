@@ -25,6 +25,15 @@ const siteDocumentTitle = "Zero Trust in Action: Live Attacks on OpenNHP Servers
 // them, so an absolute URL in the head does not make the page reach off-host.
 const siteURL = "https://stats.opennhp.org/"
 
+// Outbound links in the subtitle. They are plain <a href> navigation, never
+// fetched by the browser, and are the only absolute URLs besides siteURL that
+// the self-containment test (selfContainedError) accepts, and only as an
+// anchor's href.
+const (
+	projectURL = "https://opennhp.org"
+	datasetURL = "https://github.com/OpenNHP/nhp-dataset"
+)
+
 // The description tag and its Open Graph twin. The on-page intro paragraph
 // says "server" and this copy says "servers": one page reports one host
 // today, and search and social copy is written for the whole deployment.
@@ -44,6 +53,9 @@ type indexPageData struct {
 	Summaries []SiteDaySummary
 	Masked    bool
 	SiteTitle string
+	// ProjectURL and DatasetURL are the subtitle's outbound links.
+	ProjectURL string
+	DatasetURL string
 	// DocTitle is the <title>, which is not SiteTitle; Descr and OGDescr are
 	// the meta description and its Open Graph twin, SiteURL their canonical
 	// origin and OGImage the social preview. All are static copy.
@@ -204,6 +216,8 @@ func renderIndex(opts *SiteOptions, rows []SiteDaySummary, union factsUnion, bas
 		Summaries:     ordered,
 		Masked:        opts.MaskIP,
 		SiteTitle:     siteTitle,
+		ProjectURL:    projectURL,
+		DatasetURL:    datasetURL,
 		DocTitle:      siteDocumentTitle,
 		Descr:         siteDescription,
 		OGDescr:       siteOGDescription,
@@ -642,7 +656,7 @@ footer{margin-top:34px;padding-top:14px;border-top:1px solid var(--line);color:v
 <main>
 <header>
 <h1>{{.SiteTitle}}</h1>
-<p class="muted">A live log of every scan and probe that hit our OpenNHP-protected server and was silently dropped before it could connect. Updated hourly.</p>
+<p class="muted">A live log of every scan and probe that hit our <a href="{{.ProjectURL}}" rel="noopener">OpenNHP</a>-protected server and was silently dropped before it could connect. Updated hourly. All raw log files are archived in the <a href="{{.DatasetURL}}" rel="noopener">nhp-dataset</a> repository for research purposes.</p>
 </header>
 
 {{if .SinceDay}}

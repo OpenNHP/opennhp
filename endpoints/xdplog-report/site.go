@@ -336,7 +336,7 @@ func runSite(args []string, stdout io.Writer) error {
 			preFloor = append(preFloor, in)
 			continue
 		}
-		summary, wasDirty, err := processSiteDay(opts, geo, in, state)
+		summary, wasDirty, err := processSiteDay(opts, geo, in, state, stdout)
 		switch {
 		case err == nil:
 		case in.PageOnly && errors.Is(err, errUnreadablePage):
@@ -825,7 +825,7 @@ var errUnreadablePage = errors.New("unreadable published page")
 // intact, because the day's numbers are correct even though its markup is
 // stale — a transient write failure must not delete the day from the index
 // and shrink the published all-time total.
-func processSiteDay(opts *SiteOptions, geo GeoResolver, in siteInput, state *SiteState) (SiteDaySummary, bool, error) {
+func processSiteDay(opts *SiteOptions, geo GeoResolver, in siteInput, state *SiteState, stdout io.Writer) (SiteDaySummary, bool, error) {
 	if in.PageOnly {
 		sum, err := summaryFromPage(in, opts.Today, opts.OutDir)
 		if err != nil {
@@ -905,7 +905,21 @@ func processSiteDay(opts *SiteOptions, geo GeoResolver, in siteInput, state *Sit
 	}
 	sort.Slice(srcs, func(i, j int) bool { return srcs[i] < srcs[j] })
 	factsPath := dayFactsPath(opts.StatePath, in.Source, in.Day)
-	if err := writeDayFacts(factsPath, srcs, an.Regions()); err != nil {
+	regions := an.Regions()
+	if geo == nil {
+		// A run without a geo source must not erase attribution an earlier
+		// run derived. -force re-analyzes every cached day, and the raw log
+		// ages out of the collector's cache, so the facts file is the last
+		// copy of it. geoStale only protects the non-forced path (taking a
+		// database away does not mark a day dirty); this covers the forced
+		// one, which is what every deploy runs.
+		if _, prevRegions, err := readDayFacts(factsPath); err == nil && len(prevRegions) > 0 {
+			regions = prevRegions
+			fmt.Fprintf(stdout, "site: %s/%s: no geo source; kept %d region(s) from the existing facts\n",
+				in.Source, in.Day, len(regions))
+		}
+	}
+	if err := writeDayFacts(factsPath, srcs, regions); err != nil {
 		return SiteDaySummary{}, false, fmt.Errorf("write facts: %w", err)
 	}
 

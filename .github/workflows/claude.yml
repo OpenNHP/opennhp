@@ -72,7 +72,8 @@ jobs:
           # the pinned version's behavior: check it again when updating the action.
           allowed_bots: 'github-actions[bot]'
           # No Bash and no file writes: the reply goes through the action's own
-          # comment tool, and it is public.
+          # comment tool, and it is public. --tools does not affect MCP tools, and
+          # without ToolSearch in the list they are loaded from the start.
           claude_args: |
             --permission-mode default
             --tools "Read,Grep,Glob"
@@ -222,7 +223,7 @@ jobs:
           set -euo pipefail
 
           if [ "${ANALYZE_RESULT}" != "success" ] || [ -z "${REVIEW}" ]; then
-            echo "::error::claude-pr-analyze produced no review (result: ${ANALYZE_RESULT})"
+            echo "::error::claude-pr-analyze produced no review (result: ${ANALYZE_RESULT}). If it succeeded, look for a warning there that GitHub withheld the output because it may contain a secret."
             exit 1
           fi
 

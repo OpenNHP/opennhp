@@ -2384,8 +2384,22 @@ The Linux IPv4 TCP flaw is described in the [AWS security bulletin](https://aws.
 
 New-host user data and each server, AC, and relay deploy job run `scripts/mitigate-cve-2026-98432.sh`. It installs `layerv-kernel-mitigation.service`, matching the unit already installed on the live hosts. Reapplying it is safe. Verify the unit is active and enabled, `sysctl net.mptcp.enabled` is zero, and both raw PREROUTING and OUTPUT contain the comment-tagged DROP rule.
 
-Each path first runs `scripts/prepare-kernel-containment.sh`. If firewall tools
-are missing, it permits a download only on the exact qualified running kernel
+Each path first runs `scripts/prepare-kernel-containment.sh`. It disables
+MPTCP and verifies the value before it checks for firewall tools. It writes
+`net.mptcp.enabled = 0` to `/etc/sysctl.d/90-layerv-mptcp.conf` for future
+boots. Keep this host policy separate from the temporary CVE override.
+
+Existing hosts ignore user data changes. The next `deploy-demo-v2` run
+installs this file over SSH on each selected demo host. The preparation
+step requires the MPTCP setting on these kernels. A missing setting, a
+failed write or a value other than zero must stop the deploy. Keep the
+policy line without a leading minus sign. After a reboot, check the file,
+the running value and `systemctl status systemd-sysctl.service`. If the
+unit fails after a kernel or AMI change, check that the new kernel
+supports MPTCP before you put the host into service.
+
+If firewall tools are missing, the script permits a download only on the
+exact qualified running kernel
 and owning RPM. The AMI lookup is pinned to the November 20 kernel-6.12 image;
 review and qualify the image and admitted kernel/RPM pair together before a
 later image change. A refused bootstrap is not a healthy replacement.

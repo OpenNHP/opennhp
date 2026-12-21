@@ -11,7 +11,9 @@ import (
 )
 
 // writeEmptyConfig puts the shipped config where setup looks for it: in etc/
-// next to the executable, which is this package's test binary.
+// next to the executable, which is this package's test binary. It only uses a
+// directory it created: a debugger or `go test -c` puts the binary in the
+// package directory, where etc/ is the tracked config.
 func writeEmptyConfig(t *testing.T) {
 	t.Helper()
 	exeDir, err := kgc.GetExeDirPath()
@@ -23,7 +25,9 @@ func writeEmptyConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(exeDir, "etc")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.Mkdir(dir, 0o700); os.IsExist(err) {
+		t.Skipf("%s already exists and is not this test's to overwrite", dir)
+	} else if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
@@ -43,7 +47,11 @@ func TestSetupKeygenSignVerify(t *testing.T) {
 	const userId = "alice@example.com"
 	const message = "hello"
 
-	for i := 0; i < 1000; i++ {
+	rounds := 1000
+	if testing.Short() {
+		rounds = 50
+	}
+	for i := 0; i < rounds; i++ {
 		if err := setUp(); err != nil {
 			t.Fatalf("setup %d: %v", i, err)
 		}
@@ -70,8 +78,8 @@ func TestSetupKeygenSignVerify(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := u.VerifyFullKey(full, userId); err != nil {
-			t.Fatalf("keygen %d: %v", i, err)
+		if verifyErr := u.VerifyFullKey(full, userId); verifyErr != nil {
+			t.Fatalf("keygen %d: %v", i, verifyErr)
 		}
 
 		r, s, err := u.Sign(base64.StdEncoding.EncodeToString(full.PrivateKey.Bytes()), message)

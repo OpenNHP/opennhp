@@ -62,7 +62,9 @@ jobs:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
           # Outsiders' comments on the thread never reach the prompt. The body of
-          # the issue or PR still does, whoever wrote it.
+          # the issue or PR still does, whoever wrote it. So do the PR's files: the
+          # action checks out the PR head and restores only the top-level CLAUDE.md
+          # and .claude/ from the base, so a CLAUDE.md in a subdirectory is the PR's.
           include_comments_by_actor: 'ben-layerv,craftleon,fengyily,haochangjiu,justin-layerv,opennhp-admin,ustcgeek,wenhulove333,windcbf'
           # No bot can get here (see the actor list above). It is set because the
           # action otherwise writes the job token into .git/config, where the model
@@ -113,7 +115,10 @@ jobs:
           set -euo pipefail
           mkdir .pr-review
           compare="repos/${GH_REPO}/compare/${BASE_SHA}...${HEAD_SHA}"
-          gh api "${compare}" -H "Accept: application/vnd.github.diff" > .pr-review/changes.diff
+          if ! gh api "${compare}" -H "Accept: application/vnd.github.diff" > .pr-review/changes.diff; then
+            echo "::error::GitHub did not return the diff (see the message above). It refuses very large ones; such a PR has to be split or reviewed by a person."
+            exit 1
+          fi
           grep '^diff --git ' .pr-review/changes.diff > .pr-review/files.txt || true
           jq '.pull_request | {number, title, body, author: .user.login}' "${GITHUB_EVENT_PATH}" > .pr-review/pr.json
           wc -c .pr-review/*
@@ -227,8 +232,8 @@ jobs:
 
           # Backstop only: an encoded secret would pass. What keeps secrets out is
           # that the analyze job cannot read them.
-          if grep -qE 'sk-ant-|gh[a-z]_[A-Za-z0-9]{20}|github_pat_|x-access-token:' <<< "${REVIEW}"; then
-            echo "::error::the review text looks like it contains a credential; not posting it"
+          if grep -qE 'sk-ant-[A-Za-z0-9_-]{20}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{36}' <<< "${REVIEW}"; then
+            echo "::error::not posting the review: it contains something shaped like a credential. If the PR itself quotes a sample token this is a false positive; re-run the job or review the PR by hand."
             exit 1
           fi
 

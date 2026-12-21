@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -93,6 +95,82 @@ func TestSetupKeygenSignVerify(t *testing.T) {
 		}
 		if u.Verify(declared, userId, "another message", signature) {
 			t.Fatalf("round %d: a signature was accepted for another message", i)
+		}
+	}
+}
+
+// Malformed keys and signatures are refused, not split in the wrong place or
+// read past their end.
+func TestMalformedInputIsRejected(t *testing.T) {
+	writeEmptyConfig(t)
+	if err := setUp(); err != nil {
+		t.Fatal(err)
+	}
+	k, err := kgc.NewKGCImplFromConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const userId, message = "alice@example.com", "hello"
+	u := user.NewUser(k.Curve, k.GetHash(), k.GetMasterKey())
+	partial, err := u.GenerateUserPartialKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kgcPartial, err := k.GenerateKGCUserPartialKey(userId, partial.PubX, partial.PubY)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, err := u.GenerateUserFullKey(kgcPartial, partial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, s, err := u.Sign(base64.StdEncoding.EncodeToString(full.PrivateKey.Bytes()), message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := kgc.EncodePair(full.PubX, full.PubY, k.Params().P)
+	signature := kgc.EncodePair(r, s, k.Params().N)
+	verify := func(key, signature []byte) bool {
+		return u.Verify(base64.StdEncoding.EncodeToString(key), userId, message, base64.StdEncoding.EncodeToString(signature))
+	}
+	if !verify(key, signature) {
+		t.Fatal("a valid signature was rejected")
+	}
+
+	offCurve := bytes.Clone(key)
+	offCurve[len(offCurve)-1] ^= 1
+	malformed := map[string]func(valid []byte) []byte{
+		"empty":     func([]byte) []byte { return nil },
+		"short":     func(v []byte) []byte { return v[:10] },
+		"odd":       func(v []byte) []byte { return v[:len(v)-1] },
+		"long":      func(v []byte) []byte { return append(bytes.Clone(v), 0) },
+		"too large": func(v []byte) []byte { return bytes.Repeat([]byte{0xff}, len(v)) },
+		"zero":      func(v []byte) []byte { return make([]byte, len(v)) },
+	}
+	for name, change := range malformed {
+		if verify(change(key), signature) {
+			t.Errorf("%s public key was accepted", name)
+		}
+		if verify(key, change(signature)) {
+			t.Errorf("%s signature was accepted", name)
+		}
+	}
+	if _, _, offErr := u.CalculateFullPublicKey(base64.StdEncoding.EncodeToString(offCurve), userId); offErr == nil {
+		t.Error("a public key that is not on the curve was accepted")
+	}
+
+	exeDir, err := kgc.GetExeDirPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, bad := range map[string][]byte{"short": key[:10], "off-curve": offCurve} {
+		config := fmt.Sprintf("MasterPrivateKeyBase64 = \"AQ==\"\nMasterPublicKeyBase64 = %q\n", base64.StdEncoding.EncodeToString(bad))
+		if err := os.WriteFile(filepath.Join(exeDir, "etc", "config.toml"), []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := kgc.NewKGCImplFromConfig(); err == nil {
+			t.Errorf("%s master public key was accepted", name)
 		}
 	}
 }

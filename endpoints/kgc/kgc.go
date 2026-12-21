@@ -243,10 +243,17 @@ func NewKGCImplFromConfig() (*KGCImpl, error) {
 
 	if config.DefaultCipherScheme == 0 {
 		k := SM2.NewKGCImpl()
+		pubX, pubY, err := DecodePair(masterPublicKey, k.Params().P)
+		if err != nil {
+			return nil, fmt.Errorf("invalid MasterPublicKeyBase64: %w", err)
+		}
+		if !k.IsOnCurve(pubX, pubY) {
+			return nil, fmt.Errorf("invalid MasterPublicKeyBase64: not a point on the curve")
+		}
 		k.masterKey = &MasterKey{
 			Ms:    new(big.Int).SetBytes(masterPrivateKey),
-			PpubX: new(big.Int).SetBytes(masterPublicKey[0:32]),
-			PpubY: new(big.Int).SetBytes(masterPublicKey[32:]),
+			PpubX: pubX,
+			PpubY: pubY,
 		}
 		return k, nil
 	} else {

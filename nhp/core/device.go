@@ -82,6 +82,10 @@ type Device struct {
 	peerMapMutex sync.Mutex
 	peerMap      map[string]Peer
 
+	// startTime and replayWatermarks back the replay checks in validatePeer.
+	startTime        int64 // immutable after created
+	replayWatermarks replayWatermarks
+
 	localTransactionMutex sync.Mutex
 	localTransactionMap   map[uint64]*LocalTransaction
 
@@ -114,6 +118,7 @@ type Device struct {
 func NewDevice(t int, prk []byte, option *DeviceOptions) *Device {
 	d := &Device{
 		deviceType: t,
+		startTime:  time.Now().UnixNano(),
 	}
 
 	if option != nil {

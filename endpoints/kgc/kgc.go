@@ -51,7 +51,7 @@ type KGCImpl struct {
 }
 
 func (k *KGCImpl) Params() *curve.CurveParams {
-	return k.Params()
+	return k.Curve.Params()
 }
 
 // GenerateMasterKey generates a new master key pair (private and public) for the KGC (Key Generation Center).
@@ -96,8 +96,7 @@ func (k *KGCImpl) GenerateMasterKey() error {
 	}
 
 	content = []byte(updateValueWithKey(string(content), "MasterPrivateKeyBase64", base64.StdEncoding.EncodeToString(ms.Bytes())))
-	pubKeyBytes := masterKey.PpubX.Bytes()
-	pubKeyBytes = append(pubKeyBytes, masterKey.PpubY.Bytes()...)
+	pubKeyBytes := EncodePair(masterKey.PpubX, masterKey.PpubY, k.Params().P)
 	content = []byte(updateValueWithKey(string(content), "MasterPublicKeyBase64", base64.StdEncoding.EncodeToString(pubKeyBytes)))
 
 	err = os.WriteFile(configFilePath, content, 0600) //nolint:gosec // G703: configFilePath is built from GetExeDirPath() joined with fixed literals, not user input

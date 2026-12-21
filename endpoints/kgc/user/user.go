@@ -150,8 +150,7 @@ func (u *UserImpl) CalculateFullPublicKey(declaredPbkBase64, userId string) (*bi
 // The scaled key is added to declared public key and compared against the public key
 // generated from the full key's private key. Returns an error if verification fails.
 func (u *UserImpl) VerifyFullKey(fullKey *UserFullKey, userId string) error {
-	declaredUserPubBytes := fullKey.PubX.Bytes()
-	declaredUserPubBytes = append(declaredUserPubBytes, fullKey.PubY.Bytes()...)
+	declaredUserPubBytes := kgc.EncodePair(fullKey.PubX, fullKey.PubY, u.Params().P)
 
 	declaredPbkBase64 := base64.StdEncoding.EncodeToString(declaredUserPubBytes)
 

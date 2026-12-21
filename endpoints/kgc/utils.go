@@ -21,6 +21,17 @@ func GenerateRandomNumber(N *big.Int) (*big.Int, error) {
 	return r, nil
 }
 
+// EncodePair encodes a point (X, Y) or a signature (r, s) as two fixed-width
+// big-endian halves, the layout the decoders split. big.Int.Bytes drops leading
+// zeros, so joining the raw bytes would shift the split for 1 value in 128.
+func EncodePair(a, b, n *big.Int) []byte {
+	size := (n.BitLen() + 7) / 8
+	out := make([]byte, 2*size)
+	a.FillBytes(out[:size])
+	b.FillBytes(out[size:])
+	return out
+}
+
 func GetExeDirPath() (string, error) {
 	exeFilePath, err := os.Executable()
 	if err != nil {

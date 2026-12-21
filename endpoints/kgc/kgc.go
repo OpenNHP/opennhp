@@ -250,8 +250,16 @@ func NewKGCImplFromConfig() (*KGCImpl, error) {
 		if !k.IsOnCurve(pubX, pubY) {
 			return nil, fmt.Errorf("invalid MasterPublicKeyBase64: not a point on the curve")
 		}
+		// A pair that does not match would issue user keys that never verify.
+		ms := new(big.Int).SetBytes(masterPrivateKey)
+		if ms.Sign() == 0 || ms.Cmp(k.Params().N) >= 0 {
+			return nil, fmt.Errorf("invalid MasterPrivateKeyBase64: value out of range")
+		}
+		if x, y := k.ScalarBaseMult(ms.Bytes()); x.Cmp(pubX) != 0 || y.Cmp(pubY) != 0 {
+			return nil, fmt.Errorf("MasterPublicKeyBase64 does not belong to MasterPrivateKeyBase64")
+		}
 		k.masterKey = &MasterKey{
-			Ms:    new(big.Int).SetBytes(masterPrivateKey),
+			Ms:    ms,
 			PpubX: pubX,
 			PpubY: pubY,
 		}

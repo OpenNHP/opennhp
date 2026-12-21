@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/OpenNHP/opennhp/endpoints/kgc"
@@ -164,13 +165,32 @@ func TestMalformedInputIsRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, bad := range map[string][]byte{"short": key[:10], "off-curve": offCurve} {
-		config := fmt.Sprintf("MasterPrivateKeyBase64 = \"AQ==\"\nMasterPublicKeyBase64 = %q\n", base64.StdEncoding.EncodeToString(bad))
+	masterPriv := k.GetMasterKey().Ms.Bytes()
+	masterPub := kgc.EncodePair(k.GetMasterKey().PpubX, k.GetMasterKey().PpubY, k.Params().P)
+	for _, tt := range []struct {
+		name      string
+		priv, pub []byte
+		wantErr   string
+	}{
+		{"valid", masterPriv, masterPub, ""},
+		{"short public key", masterPriv, masterPub[:10], "invalid MasterPublicKeyBase64"},
+		{"off-curve public key", masterPriv, offCurve, "not a point on the curve"},
+		{"zero private key", []byte{0}, masterPub, "invalid MasterPrivateKeyBase64"},
+		{"too large private key", k.Params().N.Bytes(), masterPub, "invalid MasterPrivateKeyBase64"},
+		{"public key of another pair", masterPriv, key, "does not belong"},
+	} {
+		config := fmt.Sprintf("MasterPrivateKeyBase64 = %q\nMasterPublicKeyBase64 = %q\n",
+			base64.StdEncoding.EncodeToString(tt.priv), base64.StdEncoding.EncodeToString(tt.pub))
 		if err := os.WriteFile(filepath.Join(exeDir, "etc", "config.toml"), []byte(config), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := kgc.NewKGCImplFromConfig(); err == nil {
-			t.Errorf("%s master public key was accepted", name)
+		_, loadErr := kgc.NewKGCImplFromConfig()
+		if tt.wantErr == "" {
+			if loadErr != nil {
+				t.Errorf("%s: %v", tt.name, loadErr)
+			}
+		} else if loadErr == nil || !strings.Contains(loadErr.Error(), tt.wantErr) {
+			t.Errorf("%s: got error %v, want one containing %q", tt.name, loadErr, tt.wantErr)
 		}
 	}
 }

@@ -14,8 +14,11 @@ type ConnectionData struct {
 	InitTime                 int64 // local connection setup time. immutable after created
 	LastRemoteSendTime       int64
 	LastRemoteCookieSendTime int64
-	LastLocalSendTime        int64
-	LastLocalRecvTime        int64
+	// lastForeignSendTime is LastRemoteSendTime for packets that do not
+	// speak for this connection's peer; see packetSpeaksForConn.
+	lastForeignSendTime int64
+	LastLocalSendTime   int64
+	LastLocalRecvTime   int64
 
 	sync.Mutex
 	sync.WaitGroup
@@ -58,6 +61,54 @@ type ConnectionData struct {
 
 	// specific
 	RecvThreatCount int32
+
+	// infraPeerKey is the static key of the AC, DB or relay that
+	// authenticated on this connection; nil for any other connection. Set
+	// once, on nhp-server only.
+	infraPeerKey atomic.Pointer[string]
+}
+
+// packetSpeaksForConn reports whether a packet may change what this connection
+// remembers about its peer: the replay watermark and the threat count.
+//
+// A connection is found by source address alone, and a UDP source can be
+// forged. NHP_REG and NHP_OTP are accepted from any key, so without this check
+// anyone could send one from an AC's address and have the AC's own packets
+// rejected as replays, or its address blocked.
+//
+// authenticated is whether the sender's key was found in the peer pool.
+func (c *ConnectionData) packetSpeaksForConn(authenticated bool, peerPk []byte) bool {
+	if !authenticated {
+		return false
+	}
+	owner := c.infraPeerKey.Load()
+	return owner == nil || *owner == string(peerPk)
+}
+
+// bindInfraPeer records the AC, DB or relay that owns this connection.
+func (c *ConnectionData) bindInfraPeer(peerPk []byte) {
+	if c.infraPeerKey.Load() != nil {
+		return
+	}
+	key := string(peerPk)
+	c.infraPeerKey.CompareAndSwap(nil, &key)
+}
+
+// recordThreat counts a rejected packet and blocks the source address once
+// there are too many. It must only be called for packets that speak for the
+// connection. An AC, DB or relay address is never blocked: every agent depends
+// on it, and a captured packet replayed from its address would be enough. The
+// packets themselves are still dropped by the caller.
+func (c *ConnectionData) recordThreat() {
+	if c.infraPeerKey.Load() != nil {
+		return
+	}
+	threat := atomic.AddInt32(&c.RecvThreatCount, 1)
+	if threat > ThreatCountBeforeBlock && !c.IsClosed() {
+		// clamp threat count to avoid overflow
+		atomic.StoreInt32(&c.RecvThreatCount, ThreatCountBeforeBlock)
+		c.SendBlockSignal()
+	}
 }
 
 func (c *ConnectionData) Equal(other *ConnectionData) bool {

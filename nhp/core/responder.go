@@ -689,9 +689,16 @@ func (ppd *PacketParserData) validatePeer() (err error) {
 
 	remoteSendTime := int64(binary.BigEndian.Uint64(tsBytes[:]))
 
+	// Only nhp-server shares one socket between senders it must keep apart.
+	speaksForConn := ppd.device.deviceType != NHP_SERVER || ppd.ConnData.packetSpeaksForConn(toValidate, peerPk)
+	sendTimeWatermark := &ppd.ConnData.LastRemoteSendTime
+	if !speaksForConn {
+		sendTimeWatermark = &ppd.ConnData.lastForeignSendTime
+	}
+
 	proofReknock := ppd.device.deviceType == NHP_SERVER && ppd.HeaderType == NHP_RKN && ppd.requiresKnockCookie()
 	cookieReply := ppd.device.deviceType == NHP_AGENT && ppd.HeaderType == NHP_COK
-	lastSendTime := atomic.LoadInt64(&ppd.ConnData.LastRemoteSendTime)
+	lastSendTime := atomic.LoadInt64(sendTimeWatermark)
 	if cookieReply {
 		lastSendTime = max(lastSendTime, atomic.LoadInt64(&ppd.ConnData.LastRemoteCookieSendTime))
 	}
@@ -699,10 +706,8 @@ func (ppd *PacketParserData) validatePeer() (err error) {
 	if shouldCheckRecvAttack(ppd.device.deviceType, peerDeviceType, ppd.HeaderType) {
 		if (peer != nil && peer.IsRemoteReplayOtherwiseUpdate(remoteSendTime)) || remoteSendTime < lastSendTime || ((proofReknock || cookieReply) && remoteSendTime == lastSendTime) {
 			log.Critical("received replay packet from %s, drop packet", ppd.ConnData.RemoteAddr.String())
-			threat := atomic.AddInt32(&ppd.ConnData.RecvThreatCount, 1)
-			if threat > ThreatCountBeforeBlock && !ppd.ConnData.IsClosed() {
-				atomic.StoreInt32(&ppd.ConnData.RecvThreatCount, ThreatCountBeforeBlock)
-				ppd.ConnData.SendBlockSignal()
+			if speaksForConn {
+				ppd.ConnData.recordThreat()
 			}
 
 			err = ErrReplayPacketReceived
@@ -714,13 +719,8 @@ func (ppd *PacketParserData) validatePeer() (err error) {
 		if remoteSendTime < lastSendTime+MinimalRecvIntervalMs*int64(time.Millisecond) {
 			// flood packet, drop
 			log.Critical("received flood packet from %s, drop packet", ppd.ConnData.RemoteAddr.String())
-			// threat plus 1
-			threat := atomic.AddInt32(&ppd.ConnData.RecvThreatCount, 1)
-			if threat > ThreatCountBeforeBlock && !ppd.ConnData.IsClosed() {
-				// clamp threat count to avoid overflow
-				atomic.StoreInt32(&ppd.ConnData.RecvThreatCount, ThreatCountBeforeBlock)
-				// block source address
-				ppd.ConnData.SendBlockSignal()
+			if speaksForConn {
+				ppd.ConnData.recordThreat()
 			}
 			err = ErrFloodPacketReceived
 			return err
@@ -813,14 +813,8 @@ func (ppd *PacketParserData) validatePeer() (err error) {
 		// artifact. AOP (server→AC) is exempt (#1464) so a benign
 		// skew/boot-clock false-reject is a recoverable drop, not a
 		// connection block — see shouldEscalateStale.
-		if shouldEscalateStale(ppd.device.deviceType, peerDeviceType, ppd.HeaderType) {
-			threat := atomic.AddInt32(&ppd.ConnData.RecvThreatCount, 1)
-			if threat > ThreatCountBeforeBlock && !ppd.ConnData.IsClosed() {
-				// clamp threat count to avoid overflow
-				atomic.StoreInt32(&ppd.ConnData.RecvThreatCount, ThreatCountBeforeBlock)
-				// block source address
-				ppd.ConnData.SendBlockSignal()
-			}
+		if speaksForConn && shouldEscalateStale(ppd.device.deviceType, peerDeviceType, ppd.HeaderType) {
+			ppd.ConnData.recordThreat()
 		}
 		err = ErrStalePacketReceived
 		return err
@@ -845,8 +839,14 @@ func (ppd *PacketParserData) validatePeer() (err error) {
 	if cookieReply {
 		atomic.StoreInt64(&ppd.ConnData.LastRemoteCookieSendTime, remoteSendTime)
 	} else if !(ppd.device.deviceType == NHP_SERVER && ppd.HeaderType == NHP_ART) {
-		atomic.StoreInt64(&ppd.ConnData.LastRemoteSendTime, remoteSendTime)
-		atomic.StoreInt32(&ppd.ConnData.RecvThreatCount, 0)
+		atomic.StoreInt64(sendTimeWatermark, remoteSendTime)
+		if speaksForConn {
+			atomic.StoreInt32(&ppd.ConnData.RecvThreatCount, 0)
+			if ppd.device.deviceType == NHP_SERVER && toValidate &&
+				(peerDeviceType == NHP_AC || peerDeviceType == NHP_DB || peerDeviceType == NHP_RELAY) {
+				ppd.ConnData.bindInfraPeer(peerPk)
+			}
+		}
 	}
 
 	// Require source proof before processing an access knock. DHP

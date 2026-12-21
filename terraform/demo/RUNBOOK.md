@@ -1993,25 +1993,86 @@ know the new keys: it re-renders those page-only days with an empty region
 column (their numbers are unaffected). Redeploying the current release
 restores the column; nothing has to be deleted by hand.
 
-**GeoIP.** The collector passes
-`-geo-mmdb /home/ec2-user/GeoLite2-City_20251226/GeoLite2-City.mmdb` to
-`xdplog-report site` when that file is readable, and logs which way it went
-(`GeoIP enabled from …` / `no GeoIP database at …`). MaxMind's licence means
-the database is **not** shipped by `deploy-xdpstats` — unpack it on the relay
-by hand (`/home/ec2-user/GeoLite2-City_<builddate>/GeoLite2-City.mmdb`, and
-keep the path: the collector looks at that exact one, overridable with
-`XDPSTATS_GEO_MMDB`). Every published day then gains a region table and the
+**GeoIP.** The collector passes `-geo-mmdb <path>` to `xdplog-report site`
+when a database is readable, and logs which way it went (`GeoIP enabled from …`
+/ `no readable GeoLite2-City database under …`). The database is installed by
+`deploy-xdpstats`: its `Install the GeoLite2-City database from S3` step
+downloads `s3://$TF_STATE_BUCKET/demo/GeoLite2-City_<builddate>.tar.gz` (the
+object key is the workflow's top-level `env` `GEOIP_S3_KEY`; the bucket name is
+the `TF_STATE_BUCKET` repository variable, never hard-coded), validates the
+archive's manifest, and installs it on
+the relay as
+`/home/ec2-user/GeoLite2-City_<builddate>/GeoLite2-City.mmdb` (directory `0700`,
+file `0600`, owner `ec2-user`, replaced atomically via a temporary file and
+`mv -f`). MaxMind's licence means the database is never committed to the
+repository, never included in a build artifact and never placed in a public
+bucket: it only travels private bucket → the runner's temporary disk → the
+relay. The
+collector takes `XDPSTATS_GEO_MMDB` when it is set, and otherwise the newest
+readable `/home/ec2-user/GeoLite2-City_*/GeoLite2-City.mmdb` (the dated
+directories sort in build order), so unpacking a newer build into its own
+directory keeps working. Every published day then gains a region table and the
 region total starts filling in. Installing it re-analyzes the days already
 published — each day records the geo source it was built with, and their raw
 logs have not changed, so nothing else would mark them stale. Expect one full
 day rewrite in the first run after the database appears. A day whose raw log
 has already aged out of `xdpstats/raw` cannot be re-analyzed and keeps the
 attribution it was published with; removing the database later never triggers
-a rebuild for the same reason. After replacing the file with a newer GeoLite2
-build, run `sudo -u ec2-user /usr/local/bin/xdplog-report site -logs
+a rebuild for the same reason, and a `-force` rebuild (which every deploy
+runs) without a database now keeps each day's existing regions instead of
+erasing them. After replacing the file with a newer GeoLite2 build, the next
+collector run picks it up and re-derives attribution; to force it immediately,
+run `sudo -u ec2-user /usr/local/bin/xdplog-report site -logs
 /home/ec2-user/xdpstats/raw -out /var/www/stats -state
-/home/ec2-user/xdpstats/state.json -geo-mmdb <new path> -force` to re-derive
-attribution; without `-force` the new database applies to days as they change.
+/home/ec2-user/xdpstats/state.json -geo-mmdb <new path> -force`.
+
+*Moving to a newer GeoLite2 build.* Upload the new tarball to the same bucket
+under the same `demo/` prefix, change the single `GEOIP_S3_KEY` line in
+`.github/workflows/deploy-demo-v2.yml`, and run the deploy: the step installs
+it into its own dated directory, and the collector picks the newest readable
+dated directory (lexicographic order is build order for the dated directories
+MaxMind ships) without any further change. A new build changes the recorded
+geo source, which marks every published day stale, so the next run
+re-analyzes and rewrites every page and the index — that full rewrite is
+expected. A day whose raw log has already been pruned from `xdpstats/raw`
+(older than 90 days) cannot be re-attributed and keeps the facts it was
+published with. Older `GeoLite2-City_*` directories are deliberately **not**
+removed by the deploy, so disk usage grows by one database per build; pruning
+them is a later improvement.
+
+*What a failure looks like.* The database is now pipeline-managed, so a
+missing one fails the deploy instead of silently publishing an empty region
+table. `Install the GeoLite2-City database from S3` fails — and the deploy goes
+red, before the forced rebuild, so the site is not rebuilt — when the S3
+object is missing, when the deploy role cannot read it, when the archive's
+manifest is rejected (an absolute path, a `..` member, or anything other than
+exactly one `GeoLite2-City.mmdb`), or when the installed file fails the remote
+check: not readable, smaller than 1 MiB, or without the metadata start marker
+the reader looks for — the bytes `0xAB 0xCD 0xEF` followed by `MaxMind.com`,
+searched as hex in the file's last 1 MiB. That last check prints the file's
+size, its first 32 bytes and `file`'s verdict when it fires. It is worth
+knowing what that marker is: the first deploy after this step was added failed
+on a perfectly good 63 MB GeoLite2-City database, because the check searched
+for the string `MaxMind.com MMDB metadata`, which no MaxMind database
+contains. `oschwald/maxminddb` — the reader behind `xdplog-report` — looks for
+`\xAB\xCD\xEFMaxMind.com` and nothing more. The `First run` step fails the
+deploy as well when the collector did
+not adopt **the database this deploy installed**. The install step exports the
+exact path it installed (`/home/ec2-user/GeoLite2-City_<builddate>/GeoLite2-City.mmdb`,
+step output `installed_path`), and the check takes the path out of the last
+`GeoIP enabled from <path>` line the run wrote and fails unless the two are
+identical. It therefore catches both cases the collector's own selection can
+produce: `XDPSTATS_GEO_MMDB` pinned at a different readable file, and a newer
+dated directory shadowing the installed one — which is also what a rollback of
+`GEOIP_S3_KEY` to an older build looks like, since older directories are never
+pruned, so the lexicographically newer one keeps winning. The error prints both
+paths; recover by pointing `XDPSTATS_GEO_MMDB` at the installed path, removing
+the shadowing directory, or setting `GEOIP_S3_KEY` to the build the collector is
+meant to use. (Looking only for the `GeoIP enabled from` line is *not* enough:
+the collector writes it for any readable database, so a run using a different
+one would pass.) A run with no such line at all — no readable database — fails
+the same way. Re-upload the object (the state bucket is versioned)
+and re-run the deploy to recover.
 
 **Where the all-time source and region counts come from.** Not from
 `index.json`: `unique_attack_ips` is a per-day count, and an address that
@@ -2323,8 +2384,22 @@ The Linux IPv4 TCP flaw is described in the [AWS security bulletin](https://aws.
 
 New-host user data and each server, AC, and relay deploy job run `scripts/mitigate-cve-2026-98432.sh`. It installs `layerv-kernel-mitigation.service`, matching the unit already installed on the live hosts. Reapplying it is safe. Verify the unit is active and enabled, `sysctl net.mptcp.enabled` is zero, and both raw PREROUTING and OUTPUT contain the comment-tagged DROP rule.
 
-Each path first runs `scripts/prepare-kernel-containment.sh`. If firewall tools
-are missing, it permits a download only on the exact qualified running kernel
+Each path first runs `scripts/prepare-kernel-containment.sh`. It disables
+MPTCP and verifies the value before it checks for firewall tools. It writes
+`net.mptcp.enabled = 0` to `/etc/sysctl.d/90-layerv-mptcp.conf` for future
+boots. Keep this host policy separate from the temporary CVE override.
+
+Existing hosts ignore user data changes. The next `deploy-demo-v2` run
+installs this file over SSH on each selected demo host. The preparation
+step requires the MPTCP setting on these kernels. A missing setting, a
+failed write or a value other than zero must stop the deploy. Keep the
+policy line without a leading minus sign. After a reboot, check the file,
+the running value and `systemctl status systemd-sysctl.service`. If the
+unit fails after a kernel or AMI change, check that the new kernel
+supports MPTCP before you put the host into service.
+
+If firewall tools are missing, the script permits a download only on the
+exact qualified running kernel
 and owning RPM. The AMI lookup is pinned to the November 20 kernel-6.12 image;
 review and qualify the image and admitted kernel/RPM pair together before a
 later image change. A refused bootstrap is not a healthy replacement.

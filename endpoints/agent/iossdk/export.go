@@ -1,6 +1,7 @@
 package iossdk
 
-import "C"
+// This file is bound with gomobile. It never calls C. An unused import "C"
+// would mark the file as cgo, which gomobile cannot bind.
 import (
 	"encoding/base64"
 	"encoding/json"
@@ -39,6 +40,42 @@ func NhpAgentInit(workingDir string, logLevel int) bool {
 	}
 	gAgentInstance = instance
 
+	return true
+}
+
+// NhpAgentInitWithKey starts the agent in memory config mode with privateKey,
+// the base64 agent private key held by the platform secure store. cipherType is
+// 0 for Curve25519 and 1 for SM2. Nothing in workingDir/etc is read and no
+// config watcher is armed, so no config.toml can replace the key, scheme or
+// identity; workingDir holds only the logs. Add servers with NhpAgentAddServer
+// and resources with NhpAgentAddResource, and set the identity with
+// NhpAgentSetKnockUser.
+//
+// If an agent is already initialized, this returns true only when that agent
+// was itself started this way and holds exactly this key and cipher scheme.
+// Otherwise it returns false and the agent is left as it is: it is never
+// silently re-keyed, and an agent started by NhpAgentInit still reads
+// workingDir/etc, so it cannot give the guarantee above even when its key
+// matches. Close it first.
+func NhpAgentInitWithKey(workingDir string, logLevel int, privateKey string, cipherType int) bool {
+	if privateKey == "" {
+		return false
+	}
+	if gAgentInstance != nil {
+		// Already initialized: success only if it is a memory-mode agent on this
+		// exact key+scheme. Returning true for a different key would leave the
+		// caller knocking with the wrong identity and no error; returning true
+		// for a file-configured agent would leave config.toml able to replace
+		// the key the caller believes is fixed.
+		return agent.AgentStartedWithKey(gAgentInstance, privateKey, cipherType)
+	}
+	// Start installs the key itself (UseInMemoryConfig), so the agent is fully
+	// keyed before it is published as gAgentInstance.
+	instance, err := agent.StartWithKey(workingDir, logLevel, privateKey, cipherType)
+	if err != nil {
+		return false
+	}
+	gAgentInstance = instance
 	return true
 }
 
@@ -385,4 +422,30 @@ func NhpPrivkeyToPubkey(cipherType int, privateBase64 string) string {
 	pub := e.PublicKeyBase64()
 
 	return pub
+}
+
+// Request a one-time password so the initialized agent's key can be registered.
+// The server emails the code to email. Call NhpAgentInitWithKey and
+// NhpAgentAddServer first. cluster is the nhp-server cluster name (see
+// NhpAgentAddResource): for a server added with NhpAgentAddServer that is the
+// server's public key. The request carries the identity passed here; the
+// agent's own knock identity is not changed.
+// The server does not answer this request, so errCode "0" means it was accepted
+// for sending, not that it arrived or that the email went out.
+func NhpAgentRequestOtp(email string, deviceId string, orgId string, userData string, aspId string, resId string, cluster string) string {
+	return agent.RequestRegistrationOtp(
+		gAgentInstance, email, deviceId, orgId, userData, aspId, resId, cluster,
+	).JSON()
+}
+
+// Register the initialized agent's public key with the one-time password from
+// NhpAgentRequestOtp. Pass the same email, deviceId, aspId, resId and cluster: the
+// server issues the code for that user and device.
+// Blocks until the server replies. Without a reply it returns after 5 to 6
+// seconds, counted from when the server address is known (a host name is
+// resolved first), and it returns early if the agent is closed.
+func NhpAgentRegister(email string, deviceId string, orgId string, userData string, aspId string, resId string, cluster string, otp string) string {
+	return agent.RegisterDevice(
+		gAgentInstance, email, deviceId, orgId, userData, aspId, resId, cluster, otp,
+	).JSON()
 }

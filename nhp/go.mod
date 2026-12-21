@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/cilium/ebpf v0.22.0
-	github.com/coocood/freecache v1.2.7
+	github.com/coocood/freecache v1.2.8
 	github.com/emmansun/gmsm v0.45.6
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/gin-gonic/gin v1.12.0

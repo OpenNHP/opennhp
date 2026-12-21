@@ -74,7 +74,7 @@ jobs:
             --permission-mode default
             --tools "Read,Grep,Glob"
             --allowed-tools "mcp__github__get_pull_request_diff"
-            --disallowed-tools "Bash,Write,Edit,WebFetch,WebSearch,Read(./.git/**),Read(//proc/**)"
+            --disallowed-tools "Bash,Write,Edit,WebFetch,WebSearch,Read(./.git/**),Read(//proc/**),Read(//dev/**),Read(//home/runner/work/_temp/**),Read(//home/runner/.claude/**)"
 
   # Review the PR and hand the text to claude-pr-review.
   claude-pr-analyze:
@@ -101,20 +101,20 @@ jobs:
           persist-credentials: false
 
       # The model has no shell, so the PR is laid out as files for it to read. The
-      # head commit is fetched as git objects and only diffed, never checked out.
+      # diff comes from the API: no PR commit is ever fetched into this checkout.
+      # Pinned to the commit this run was started for; a newer push has its own run.
       - name: Write the PR out as data
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          git fetch --no-tags --quiet origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pr/head"
-          # A newer push has its own run; this one reviews the commit it was started for.
-          git cat-file -e "${HEAD_SHA}^{commit}"
           mkdir .pr-review
-          git diff --no-ext-diff --no-textconv --stat=200 "${BASE_SHA}...${HEAD_SHA}" > .pr-review/files.txt
-          git diff --no-ext-diff --no-textconv "${BASE_SHA}...${HEAD_SHA}" > .pr-review/changes.diff
+          compare="repos/${GH_REPO}/compare/${BASE_SHA}...${HEAD_SHA}"
+          gh api "${compare}" -H "Accept: application/vnd.github.diff" > .pr-review/changes.diff
+          grep '^diff --git ' .pr-review/changes.diff > .pr-review/files.txt || true
           jq '.pull_request | {number, title, body, author: .user.login}' "${GITHUB_EVENT_PATH}" > .pr-review/pr.json
           wc -c .pr-review/*
 
@@ -127,15 +127,18 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           # Let PRs from forks and from authors without write access be reviewed.
           # Setting this also turns on the action's secret scrubbing for
-          # subprocesses; do not override CLAUDE_CODE_SUBPROCESS_ENV_SCRUB.
+          # subprocesses; do not override CLAUDE_CODE_SUBPROCESS_ENV_SCRUB. And it
+          # keeps the job token out of .git/config, as allowed_bots does above.
           allowed_non_write_users: '*'
           allow_fork_prs: "true"
           # SECURITY: the output of this step is published. Do not add Bash or any
-          # tool that can read outside the checkout, `gh` included.
+          # tool that runs commands, `gh` included. Read takes absolute paths: the
+          # default permission mode refuses those outside the checkout, and the deny
+          # rules repeat it for the places that hold credentials or run state.
           claude_args: |
             --permission-mode default
             --tools "Read,Grep,Glob"
-            --disallowed-tools "Bash,Write,Edit,WebFetch,WebSearch,Read(./.git/**),Read(//proc/**)"
+            --disallowed-tools "Bash,Write,Edit,WebFetch,WebSearch,Read(./.git/**),Read(//proc/**),Read(//dev/**),Read(//home/runner/work/_temp/**),Read(//home/runner/.claude/**)"
             --json-schema '{"type":"object","properties":{"verdict":{"type":"string","enum":["changes_requested","comment","looks_good"]},"body":{"type":"string"}},"required":["verdict","body"],"additionalProperties":false}'
           prompt: |
             You are a senior code reviewer. Review pull request
@@ -178,9 +181,11 @@ jobs:
   claude-pr-review:
     needs: claude-pr-analyze
     # Runs when the analysis failed too, so that a missing review is a red check
-    # and not a skipped one. Same conditions as claude-pr-analyze otherwise.
+    # and not a skipped one. Not when it was cancelled: a newer run replaced it,
+    # possibly on the same commit, and that run reports the result.
+    # Same conditions as claude-pr-analyze otherwise.
     if: |
-      !cancelled() &&
+      !cancelled() && needs.claude-pr-analyze.result != 'cancelled' &&
       github.event_name == 'pull_request_target' &&
       (github.event.action == 'opened' || github.event.action == 'synchronize' || github.event.action == 'reopened') &&
       !endsWith(github.actor, '[bot]')

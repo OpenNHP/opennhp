@@ -704,6 +704,14 @@ func (ppd *PacketParserData) validatePeer() (err error) {
 		ppd.device.notifyPacketDropped("stale")
 		return ErrStalePacketReceived
 	}
+	if registered && ppd.device.tooFarAhead(peerDeviceType, remoteSendTime, ppd.LocalInitTime) {
+		// Checked before the watermark is updated: recording this send time
+		// would refuse the agent's later packets as replays.
+		log.Warning("dropped %s from %s sent %v ahead of local time (limit %d seconds); check the agent's clock",
+			HeaderTypeToString(ppd.HeaderType), ppd.ConnData.RemoteAddr.String(), time.Duration(remoteSendTime-ppd.LocalInitTime), AgentRecvFutureSkewSeconds)
+		ppd.device.notifyPacketDropped("stale")
+		return ErrStalePacketReceived
+	}
 	// Keep the watermark per key: neither a new connection nor a new peer
 	// object may reset replay protection.
 	if shouldCheckRecvAttack(ppd.device.deviceType, peerDeviceType, ppd.HeaderType) {

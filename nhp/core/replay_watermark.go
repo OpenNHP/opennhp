@@ -59,7 +59,19 @@ func (w *replayWatermarks) isReplayOtherwiseUpdate(key []byte, sendTime int64, n
 // An agent whose clock is behind the server's is therefore refused after a
 // restart until its clock passes the start time.
 func (d *Device) predatesStart(peerDeviceType int, sendTime int64) bool {
+	return d.receivesFromAgent(peerDeviceType) && sendTime < d.startTime
+}
+
+// tooFarAhead reports whether an agent packet is dated further ahead of the
+// receive time than AgentRecvFutureSkewSeconds allows. Accepting one would move
+// the agent's watermark ahead with it, and the agent would be refused after
+// correcting its clock.
+func (d *Device) tooFarAhead(peerDeviceType int, sendTime int64, recvTime int64) bool {
+	return d.receivesFromAgent(peerDeviceType) &&
+		sendTime > recvTime+AgentRecvFutureSkewSeconds*int64(time.Second)
+}
+
+func (d *Device) receivesFromAgent(peerDeviceType int) bool {
 	return d.deviceType == NHP_SERVER &&
-		(peerDeviceType == NHP_AGENT || peerDeviceType == DHP_AGENT) &&
-		sendTime < d.startTime
+		(peerDeviceType == NHP_AGENT || peerDeviceType == DHP_AGENT)
 }

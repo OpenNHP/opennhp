@@ -73,13 +73,30 @@ func (f *knockReplayFixture) knock(t *testing.T) []byte {
 
 // deliver hands the packet to the server on a connection it has not seen.
 func (f *knockReplayFixture) deliver(raw []byte) (*ConnectionData, error) {
+	pd := f.packetData(raw)
+	_, err := f.server.PacketToMsg(pd)
+	return pd.ConnData, err
+}
+
+// validateAt runs peer validation with the server's clock reading now.
+func (f *knockReplayFixture) validateAt(t *testing.T, raw []byte, now time.Time) (*ConnectionData, error) {
+	t.Helper()
+	pd := f.packetData(raw)
+	pd.InitTime = now.UnixNano()
+	ppd, err := f.server.createPacketParserData(pd)
+	if err != nil {
+		t.Fatalf("createPacketParserData failed: %v", err)
+	}
+	defer ppd.Destroy()
+	return pd.ConnData, ppd.validatePeer()
+}
+
+func (f *knockReplayFixture) packetData(raw []byte) *PacketData {
 	f.port++
-	conn := sentinelConnection(f.server, 12347, f.port)
-	_, err := f.server.PacketToMsg(&PacketData{
+	return &PacketData{
 		BasePacket: &Packet{Content: append([]byte(nil), raw...), HeaderType: NHP_KNK},
-		ConnData:   conn,
-	})
-	return conn, err
+		ConnData:   sentinelConnection(f.server, 12347, f.port),
+	}
 }
 
 func (f *knockReplayFixture) mustAccept(t *testing.T, raw []byte) {
@@ -152,6 +169,52 @@ func TestKnockReplayRefusedAfterServerRestart(t *testing.T) {
 			}
 			f.mustAccept(t, f.knock(t))
 		})
+	}
+}
+
+// An agent whose clock was far ahead must be able to knock again as soon as the
+// clock is corrected.
+func TestKnockDatedTooFarAheadDoesNotLockAgentOut(t *testing.T) {
+	f := newKnockReplayFixture(t)
+	f.server.AddPeer(f.agentPeer())
+	now := time.Now()
+	f.server.startTime = now.Add(-2 * time.Hour).UnixNano()
+
+	// The agent stamps packets with the real time, so move the server's clock
+	// back instead of the agent's forward.
+	conn, err := f.validateAt(t, f.knock(t), now.Add(-time.Hour))
+	if !errors.Is(err, ErrStalePacketReceived) {
+		t.Fatalf("knock dated an hour ahead: err = %v, want %v", err, ErrStalePacketReceived)
+	}
+	if got := atomic.LoadInt32(&conn.RecvThreatCount); got != 0 {
+		t.Fatalf("RecvThreatCount = %d, want 0", got)
+	}
+	if n := len(f.server.replayWatermarks.sendTimes); n != 0 {
+		t.Fatalf("a refused knock left %d watermarks, want 0", n)
+	}
+	if _, err := f.validateAt(t, f.knock(t), now.Add(-5*time.Minute)); err != nil {
+		t.Fatalf("a knock five minutes ahead was refused: %v", err)
+	}
+}
+
+func TestTooFarAheadAppliesToAgentsOnServerOnly(t *testing.T) {
+	const now = 1000
+	const limit = now + AgentRecvFutureSkewSeconds*int64(time.Second)
+	for _, tc := range []struct {
+		device, peer int
+		sendTime     int64
+		want         bool
+	}{
+		{NHP_SERVER, NHP_AGENT, limit, false},
+		{NHP_SERVER, NHP_AGENT, limit + 1, true},
+		{NHP_SERVER, DHP_AGENT, limit + 1, true},
+		{NHP_SERVER, NHP_AC, limit + 1, false},
+		{NHP_AGENT, NHP_SERVER, limit + 1, false},
+	} {
+		d := &Device{deviceType: tc.device}
+		if got := d.tooFarAhead(tc.peer, tc.sendTime, now); got != tc.want {
+			t.Errorf("device %d, peer %d, sendTime %d: got %v, want %v", tc.device, tc.peer, tc.sendTime, got, tc.want)
+		}
 	}
 }
 

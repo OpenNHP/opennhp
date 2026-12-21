@@ -17,7 +17,7 @@ jobs:
 
       - name: Generate GitHub App token
         id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         with:
           app-id: ${{ vars.RELEASE_PLEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
@@ -33,7 +33,7 @@ jobs:
         # (#1208) that re-bundles the dist after the v17.6.1 package.json bump
         # (dependabot PR #1207). Revisit when upstream publishes a v5.x.x tag
         # that includes this fix.
-        uses: googleapis/release-please-action@011f3b3af81986071d936946e60ee80d35545e60
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc
         with:
           # No `release-type` input: the action only reads release-please-config.json
           # when that input is absent. With it set, the action runs in "simple" mode

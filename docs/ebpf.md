@@ -369,7 +369,7 @@ frame
  │
  ├─ any of the five whitelists admits it?
  │    ├─ spp          (src + dst + port + protocol)
- │    ├─ sdwhitelist  (src + dst, for an "any"-protocol resource)
+ │    ├─ sdwhitelist  (src + dst, for a resource with no protocol and no port)
  │    ├─ src_port     (src + port)
  │    ├─ port_list    (src + a wildcard port range)
  │    └─ protocol_port(port + protocol)
@@ -461,11 +461,13 @@ The source address is the other way round and is already right: it is the raw ad
 
 **`port_list` is read with one fixed key.** Its key carries a port range, but the programs do not evaluate that range: they look up `{src_ip, 0, 65535}` — `MIN_PORT`/`MAX_PORT` in `nhp_ac_xdp.c`, the same two numbers written out in `tc_egress.c`. So the range in the key is a sentinel, and an entry with any other range is an entry no lookup can find. User space writes the sentinel (`ebpf.AnyPortRangeStart` / `ebpf.AnyPortRangeEnd`) and **refuses** any other range rather than installing an entry that grants nothing.
 
-**Two of the five shapes are only written in one mode.** `spp`, `sdwhitelist` and `icmpwhitelist` are written for every knock. `src_port` and `port_list` are written only in the AC's `IpPassMode = 1` (`PASS_KNOCKIP_WITH_RANGE`) mode, where a knock opens a port for the peer *and* the addresses around it; the default `IpPassMode = 0` (`PASS_KNOCK_IP`) never writes them, and neither does the demo's AC. A deployment that says nothing about `IpPassMode` is unaffected by the byte-order fix.
+**Two of the five shapes are only written in one mode.** A knock writes `spp` for a resource that names a port, and `sdwhitelist` and `icmpwhitelist` for one that names neither a port nor a protocol. `src_port` and `port_list` are written only in the AC's `IpPassMode = 1` (`PASS_KNOCKIP_WITH_RANGE`) mode, where a knock opens a port for the peer *and* the addresses around it; the default `IpPassMode = 0` (`PASS_KNOCK_IP`) never writes them, and neither does the demo's AC. A deployment that says nothing about `IpPassMode` is unaffected by the byte-order fix.
 
 **`src_port` and `port_list` carry the protocol, so a grant is for one protocol.** Both keys name the IP protocol number as their last byte (6 for TCP, 17 for UDP), and the programs look them up with the protocol of the packet they are judging (`iph->protocol`). A knock for `tcp/443` therefore opens tcp/443 and not udp/443, and a resource that names no protocol is written twice — once for TCP and once for UDP — which is what the `ipset` mode writes for the same resource (`net,443` is TCP, `net,udp:443` is UDP). Before the protocol was part of the key, one entry covered every protocol, and the eBPF mode was then strictly wider than the `ipset` mode for the same resource.
 
-**The eBPF mode and the `ipset` mode are not identical everywhere.** The two port-scoped shapes behave the same way in both modes. The difference is the address that knocked *itself*: for a resource that names no protocol, the eBPF mode writes an `sdwhitelist` entry for that address pair, which covers every port and every protocol of it, while the `ipset` mode grants the named port for TCP and UDP. A deployment that wants the narrower of the two names the protocol and the port of every resource.
+**A resource that names a port opens that port only.** For a resource with a port and no protocol, a knock writes two `spp` entries, one for TCP and one for UDP, which is what the `ipset` mode grants. `sdwhitelist` has no port in its key and covers everything the peer sends to that address, so only a resource with neither a port nor a protocol gets one. In releases 0.6.0 to 1.1.0 a resource with a port but no protocol also got an `sdwhitelist` entry, which opened every port on that address. If you cannot upgrade, set `Addr.Protocol` to `"tcp"` or `"udp"` for every resource, and do not use `IpPassMode = 2`, where an entry was written whatever the protocol.
+
+**One shape still differs from the `ipset` mode.** A resource with a protocol but no port (`"tcp"`, all ports) has no matching map, so in the eBPF mode a knock for it opens no port for the address that knocked. Name the port, or leave the protocol empty.
 
 ### The reverse branch, and `knock_peers`
 

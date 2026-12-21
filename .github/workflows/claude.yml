@@ -68,7 +68,8 @@ jobs:
           include_comments_by_actor: 'ben-layerv,craftleon,fengyily,haochangjiu,justin-layerv,opennhp-admin,ustcgeek,wenhulove333,windcbf'
           # No bot can get here (see the actor list above). It is set because the
           # action otherwise writes the job token into .git/config, where the model
-          # could read it; with any bot allowed it uses a credential helper.
+          # could read it; with any bot allowed it uses a credential helper. This is
+          # the pinned version's behavior: check it again when updating the action.
           allowed_bots: 'github-actions[bot]'
           # No Bash and no file writes: the reply goes through the action's own
           # comment tool, and it is public.
@@ -138,8 +139,8 @@ jobs:
           allow_fork_prs: "true"
           # SECURITY: the output of this step is published. Do not add Bash or any
           # tool that runs commands, `gh` included. Read takes absolute paths: the
-          # default permission mode refuses those outside the checkout, and the deny
-          # rules repeat it for the places that hold credentials or run state.
+          # default permission mode refuses those outside the checkout. The deny rules
+          # only back that up, and cover Grep and Glob on a best-effort basis.
           claude_args: |
             --permission-mode default
             --tools "Read,Grep,Glob"
@@ -220,11 +221,6 @@ jobs:
         run: |
           set -euo pipefail
 
-          current_head_sha="$(gh pr view "${PR_NUMBER}" --json headRefOid --jq .headRefOid)"
-          if [ "${current_head_sha}" != "${HEAD_SHA}" ]; then
-            echo "::notice::PR head moved from ${HEAD_SHA} to ${current_head_sha}; the newer run posts the review"
-            exit 0
-          fi
           if [ "${ANALYZE_RESULT}" != "success" ] || [ -z "${REVIEW}" ]; then
             echo "::error::claude-pr-analyze produced no review (result: ${ANALYZE_RESULT})"
             exit 1
@@ -237,14 +233,31 @@ jobs:
             exit 1
           fi
 
+          # If the head has moved, still post, on the commit that was reviewed: after
+          # a push by a bot no newer run follows, and a green check with no review
+          # would hide that. A newer run that posts later clears this review; one that
+          # has already posted makes it obsolete.
+          note=""
+          current_head_sha="$(gh pr view "${PR_NUMBER}" --json headRefOid --jq .headRefOid)"
+          if [ "${current_head_sha}" != "${HEAD_SHA}" ]; then
+            newer="$(gh api "repos/${GH_REPO}/pulls/${PR_NUMBER}/reviews" --paginate \
+              --jq '.[] | select(.user.login == "github-actions[bot]") | .commit_id')"
+            if grep -qxF "${current_head_sha}" <<< "${newer}"; then
+              echo "::notice::the current head ${current_head_sha} already has a review; not posting one for ${HEAD_SHA}"
+              exit 0
+            fi
+            echo "::warning::PR head moved from ${HEAD_SHA} to ${current_head_sha}; posting the review of the older commit"
+            note="_This reviews ${HEAD_SHA}. The PR has newer commits that it does not cover._"$'\n\n'
+          fi
+
           # Anything but the two known non-blocking verdicts blocks.
-          jq -n --arg sha "${HEAD_SHA}" '
+          jq -n --arg sha "${HEAD_SHA}" --arg note "${note}" '
             env.REVIEW | fromjson |
             if (.body | type) != "string" or (.body | length) == 0 then error("empty review body") else . end |
             {
               commit_id: $sha,
               event: (if .verdict == "comment" or .verdict == "looks_good" then "COMMENT" else "REQUEST_CHANGES" end),
-              body: .body[0:60000]
+              body: ($note + .body[0:60000])
             }' > "${RUNNER_TEMP}/review.json"
           gh api --method POST "repos/${GH_REPO}/pulls/${PR_NUMBER}/reviews" \
             --input "${RUNNER_TEMP}/review.json" --jq '"posted \(.state) review \(.id)"'

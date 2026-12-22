@@ -578,6 +578,41 @@ does not need it — bump `siteRenderVersion` instead.
 | `-history` | empty | Optional `history.json` snapshot: the fallback for the days the collector's cache no longer reaches, and the baseline its counters start from. A path that cannot be read is an error, not a fallback. See "History baseline" above. |
 | `-force` | `false` | Rebuild every day even if inputs are unchanged. Not needed to push a template change out: bumping `siteRenderVersion` does that. |
 
+### `export` subcommand: publishing a day to nhp-dataset
+
+`export` sanitizes one finished day's log for publication in
+`OpenNHP/nhp-dataset`, keeping the full source addresses and removing only our
+own infrastructure identifiers. It is what `deploy/scripts/xdpstats-publish.sh`
+calls on the relay; it is offline and standard-library only.
+
+```bash
+xdplog-report export \
+  -in ~/xdpstats/raw/server/nhp_server_xdp-2026-11-03.log.gz \
+  -day 2026-11-03 -out /tmp/stage \
+  -own ~/xdpstats/deny.txt -removals removals.txt
+
+# validate a staged file (and the manifest beside it) without producing anything
+xdplog-report export -check -in /tmp/stage/2026-11-03.jsonl.gz \
+  -day 2026-11-03 -own ~/xdpstats/deny.txt -removals removals.txt
+```
+
+It writes `<day>.jsonl.gz` (the sanitized log lines, gzipped deterministically)
+and `<day>.manifest.json` in the nhp-dataset v1.0 shape, and prints
+`sha256=… records=… flags=… coverage=… bytes=…` on stdout.
+
+What it does to a line: the component id becomes the constant `nhp-server`, the
+`DST=` token is removed, a line whose source address is one of our own (or is
+on the removals list) is dropped whole, a budget line keeps only
+`EVENT_LOG_BUDGET_EXHAUSTED BYTES=<n>`, and source addresses are otherwise
+kept verbatim. An unknown tag, key or value is counted and, under the default
+`-strict`, refuses the whole day.
+
+Before it exits it re-reads the file it just wrote, with only the deny lists,
+and refuses (exit code 3, output deleted, error names the line number and the
+rule but never the content) if an own address, hostname, instance id or `DST`
+token survived anywhere, or if a line no longer parses. An empty deny list is
+refused outright.
+
 ### Tests
 
 ```bash

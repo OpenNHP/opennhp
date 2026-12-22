@@ -5,6 +5,7 @@ package main
 
 import (
 	"compress/gzip"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -22,6 +23,13 @@ func (m *multiFlag) Set(s string) error { *m = append(*m, s); return nil }
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "xdplog-report:", err)
+		// A fail-closed refusal (an export whose output was deleted because it
+		// is not safe to publish) has its own exit code, so the publisher can
+		// tell it from a usage or I/O error.
+		var ee *exitError
+		if errors.As(err, &ee) {
+			os.Exit(ee.code)
+		}
 		os.Exit(1)
 	}
 }
@@ -37,6 +45,8 @@ func run(args []string, stdout io.Writer) error {
 			return runLive(args[1:], stdout)
 		case "history":
 			return runHistory(args[1:], stdout)
+		case "export":
+			return runExport(args[1:], stdout)
 		}
 	}
 	fs := flag.NewFlagSet("xdplog-report", flag.ContinueOnError)

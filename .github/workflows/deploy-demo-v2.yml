@@ -36,6 +36,14 @@ on:
           - 'no'
           - 'yes'
         default: 'no'
+      dataset_publish:
+        description: 'Publish sanitized nhp-server XDP logs (full source IPs) to OpenNHP/nhp-dataset; no = install only, timer disabled'
+        required: false
+        type: choice
+        options:
+          - 'no'
+          - 'yes'
+        default: 'no'
       deploy_binaries:
         description: 'Deploy binaries (serverd/acd/relayd + plugins)'
         required: true
@@ -460,6 +468,7 @@ jobs:
       ac_private_ip: ${{ steps.tf_outputs.outputs.ac_private_ip }}
       relay_public_ip: ${{ steps.tf_outputs.outputs.relay_public_ip }}
       relay_private_ip: ${{ steps.tf_outputs.outputs.relay_private_ip }}
+      subnet_cidr: ${{ steps.tf_outputs.outputs.subnet_cidr }}
       nhp_listen_port: ${{ steps.nhp_port.outputs.NHP_LISTEN_PORT }}
       xdp_min_frame_bytes: ${{ steps.xdp_env.outputs.min_frame_bytes }}
 
@@ -4237,6 +4246,156 @@ jobs:
           # 5. Ensure the collector can reach its lock file (raw/.lock).
           #    ssh-ed ec2-user is fine; the script runs as the same user.
           ssh $SSH_OPTS $TARGET "touch $REMOTE_DIR/collect.log && chmod 0640 $REMOTE_DIR/collect.log"
+
+      - name: Fetch the nhp-dataset publisher keypair
+        id: dataset_key
+        env:
+          DATASET_PUBLISH: ${{ github.event.inputs.dataset_publish }}
+        run: |
+          set -euo pipefail
+
+          SECRET=$(aws secretsmanager get-secret-value \
+            --secret-id opennhp/demo \
+            --region ${{ env.AWS_REGION }} \
+            --query SecretString --output text)
+          DS_PRIV=$(printf '%s' "$SECRET" | jq -r '.nhp_dataset_deploy_private_key // empty')
+          DS_PUB=$(printf '%s' "$SECRET" | jq -r '.nhp_dataset_deploy_public_key // empty')
+
+          if [ -z "$DS_PRIV" ] || [ -z "$DS_PUB" ]; then
+            if [ "$DATASET_PUBLISH" = "yes" ]; then
+              echo "ERROR: nhp_dataset_deploy_private_key / _public_key missing from opennhp/demo." >&2
+              echo "Run scripts/generate-nhp-keys.sh to create them, then register the public" >&2
+              echo "half on OpenNHP/nhp-dataset as a deploy key with write access" >&2
+              echo "(see terraform/demo/RUNBOOK.md, 'XDP dataset publisher')." >&2
+              exit 1
+            fi
+            echo "note: no nhp-dataset deploy key in opennhp/demo yet; the publisher is not installed."
+            echo "have_key=false" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+
+          # The publishable half must match the private half: a partial rotation
+          # in opennhp/demo would otherwise install a key the relay cannot
+          # authenticate with, and the failure would only show up as a red timer
+          # the next morning. Same shape as the collector keypair check above
+          # (compare "<type> <base64>", not the whole line: ssh-keygen -y drops
+          # the comment).
+          PRIV_TMP=$(mktemp)
+          printf '%s\n' "$DS_PRIV" > "$PRIV_TMP"
+          chmod 600 "$PRIV_TMP"
+          if ! KEYGEN_OUT=$(ssh-keygen -y -f "$PRIV_TMP" 2>&1); then
+            echo "ERROR: ssh-keygen could not parse nhp_dataset_deploy_private_key" >&2
+            printf '       %s\n' "$KEYGEN_OUT" >&2
+            rm -f "$PRIV_TMP"
+            exit 1
+          fi
+          rm -f "$PRIV_TMP"
+          PRIV_FP=$(printf '%s\n' "$KEYGEN_OUT" | awk '{print $1" "$2}')
+          PUB_FP=$(printf '%s' "$DS_PUB" | awk '{print $1" "$2}')
+          if [ -z "$PRIV_FP" ] || [ "$PRIV_FP" != "$PUB_FP" ]; then
+            echo "ERROR: nhp_dataset_deploy public key does not match the private key in opennhp/demo" >&2
+            exit 1
+          fi
+
+          printf '%s\n' "$DS_PRIV" > ~/.ssh/nhp_dataset_key
+          chmod 600 ~/.ssh/nhp_dataset_key
+          while IFS= read -r line; do
+            [ -n "$line" ] && printf '::add-mask::%s\n' "$line"
+          done <<< "$DS_PRIV"
+          echo "have_key=true" >> $GITHUB_OUTPUT
+
+      - name: Install the nhp-dataset publisher (script, units, deny list)
+        if: steps.dataset_key.outputs.have_key == 'true'
+        env:
+          RELAY_IP: ${{ needs.configure.outputs.relay_public_ip }}
+          DATASET_PUBLISH: ${{ github.event.inputs.dataset_publish }}
+        run: |
+          set -euo pipefail
+          SSH_OPTS="-i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o BatchMode=yes"
+          TARGET="${{ env.DEPLOY_USER }}@$RELAY_IP"
+          REMOTE_DIR="/home/${{ env.DEPLOY_USER }}/xdpstats"
+
+          # The publisher is the only thing on the relay that pushes to a git
+          # remote, and git is not in the base AMI.
+          ssh $SSH_OPTS $TARGET "command -v git >/dev/null 2>&1 || sudo dnf install -y git"
+
+          # The deny list: our own addresses, hostnames and instance ids. The
+          # exporter refuses to run with an empty list, and a rendered file that
+          # is missing one of the current addresses would publish that address.
+          export SERVER_PUBLIC_IP='${{ needs.configure.outputs.server_public_ip }}'
+          export SERVER_PRIVATE_IP='${{ needs.configure.outputs.server_private_ip }}'
+          export RELAY_PUBLIC_IP='${{ needs.configure.outputs.relay_public_ip }}'
+          export RELAY_PRIVATE_IP='${{ needs.configure.outputs.relay_private_ip }}'
+          export AC_PUBLIC_IP='${{ needs.configure.outputs.ac_public_ip }}'
+          export AC_PRIVATE_IP='${{ needs.configure.outputs.ac_private_ip }}'
+          export SUBNET_CIDR='${{ needs.configure.outputs.subnet_cidr }}'
+          envsubst '$SERVER_PUBLIC_IP $SERVER_PRIVATE_IP $RELAY_PUBLIC_IP $RELAY_PRIVATE_IP $AC_PUBLIC_IP $AC_PRIVATE_IP $SUBNET_CIDR' \
+            < repo/deploy/config-templates/xdpstats/deny.txt > /tmp/deny.txt
+
+          for addr in "$SERVER_PUBLIC_IP" "$SERVER_PRIVATE_IP" "$RELAY_PUBLIC_IP" \
+                      "$RELAY_PRIVATE_IP" "$AC_PUBLIC_IP" "$AC_PRIVATE_IP"; do
+            if ! printf '%s' "$addr" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "ERROR: '$addr' from the configure job is not an IPv4 address; refusing to render deny.txt" >&2
+              exit 1
+            fi
+            if ! grep -qw -- "$addr" /tmp/deny.txt; then
+              echo "ERROR: the rendered deny list does not contain $addr" >&2
+              exit 1
+            fi
+          done
+          if grep -q '\${' /tmp/deny.txt; then
+            echo "ERROR: the rendered deny list still has unrendered variables" >&2
+            exit 1
+          fi
+
+          scp $SSH_OPTS ~/.ssh/nhp_dataset_key $TARGET:/tmp/nhp_dataset_key
+          scp $SSH_OPTS repo/deploy/config-templates/xdpstats/github_known_hosts $TARGET:/tmp/known_hosts_dataset
+          scp $SSH_OPTS /tmp/deny.txt $TARGET:/tmp/deny.txt
+          scp $SSH_OPTS repo/deploy/scripts/xdpstats-publish.sh $TARGET:$REMOTE_DIR/xdpstats-publish.sh
+          scp $SSH_OPTS repo/deploy/scripts/xdpstats-publish.service $TARGET:/tmp/xdpstats-publish.service
+          scp $SSH_OPTS repo/deploy/scripts/xdpstats-publish.timer   $TARGET:/tmp/xdpstats-publish.timer
+
+          PUBLISH=0
+          if [ "$DATASET_PUBLISH" = "yes" ]; then PUBLISH=1; fi
+
+          ssh $SSH_OPTS $TARGET \
+            "set -e; \
+             umask 077; \
+             install -m 0600 /tmp/nhp_dataset_key \$HOME/.ssh/nhp_dataset_key; \
+             install -m 0644 /tmp/known_hosts_dataset \$HOME/.ssh/known_hosts_dataset; \
+             install -m 0640 /tmp/deny.txt $REMOTE_DIR/deny.txt; \
+             install -m 0750 $REMOTE_DIR/xdpstats-publish.sh $REMOTE_DIR/xdpstats-publish.sh; \
+             sudo install -m 0644 /tmp/xdpstats-publish.service /etc/systemd/system/xdpstats-publish.service; \
+             sudo install -m 0644 /tmp/xdpstats-publish.timer   /etc/systemd/system/xdpstats-publish.timer; \
+             printf 'XDPSTATS_DATASET_PUBLISH=%s\n' '$PUBLISH' | sudo tee /etc/nhp-xdpstats-dataset >/dev/null; \
+             sudo systemctl daemon-reload; \
+             rm -f /tmp/nhp_dataset_key /tmp/known_hosts_dataset /tmp/deny.txt \
+                   /tmp/xdpstats-publish.service /tmp/xdpstats-publish.timer"
+
+          if [ "$PUBLISH" != "1" ]; then
+            # Installed but inert. Make sure a previous enable does not survive
+            # an operator turning the input back off.
+            ssh $SSH_OPTS $TARGET "sudo systemctl disable --now xdpstats-publish.timer || true"
+            echo "dataset publishing is off; the timer is disabled."
+            exit 0
+          fi
+
+          # Gate 1: the deploy key must actually be registered on nhp-dataset.
+          # Without this, the first failure would be tomorrow's timer run, a day
+          # late and with the day's data already one day closer to the raw
+          # cache's 90-day prune.
+          ssh $SSH_OPTS $TARGET \
+            'set -e; \
+             export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/nhp_dataset_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts_dataset -o BatchMode=yes"; \
+             git ls-remote git@github.com:OpenNHP/nhp-dataset.git HEAD >/dev/null'
+
+          # Gate 2: sanitize the most recent finished day and print what would
+          # be published, so the first day is reviewed by a human before the
+          # timer starts pushing.
+          ssh $SSH_OPTS $TARGET "$REMOTE_DIR/xdpstats-publish.sh --stage-only"
+
+          ssh $SSH_OPTS $TARGET "sudo systemctl enable --now xdpstats-publish.timer && \
+                                 systemctl list-timers xdpstats-publish.timer --no-pager"
 
       - name: Install the GeoLite2-City database from S3
         id: geoip_install

@@ -964,6 +964,102 @@ known. RUNBOOK.md § "XDP attack stats site" has the full recovery flow
 including key rotation via `opennhp/demo` and a forced rebuild via
 `xdplog-report site -force`.
 
+#### XDP dataset publisher (OpenNHP/nhp-dataset)
+
+The site's homepage says the raw logs are archived in `OpenNHP/nhp-dataset`;
+this is what makes that true. A second unit on the relay —
+`xdpstats-publish.service` / `.timer` (`OnCalendar=*-*-* 01:10:00 UTC`,
+`Persistent=true`, i.e. after the collector's 00:20 tick) — takes every
+**completed UTC day** in the raw cache (`~/xdpstats/raw/server/*.log.gz`),
+sanitizes it and commits it to `data/opennhp/YYYY/MM/` as
+`YYYY-MM-DD.jsonl.gz` + `YYYY-MM-DD.manifest.json` (+ `.sig` when a signing
+key is configured). It is a separate unit on purpose: a publishing failure
+must not stop the site from being rebuilt.
+
+**Why it is time-critical.** The raw cache is the only copy of the full source
+IPs anywhere, and `xdpstats-collect.sh` prunes it at 90 days while nhp-server
+itself keeps 14 days / 256 MiB. A day that is not published is a day that
+becomes unrecoverable.
+
+**All sanitization is in Go, none in the shell script.**
+`xdplog-report export` (new subcommand, `endpoints/xdplog-report/export*.go`,
+standard library only) applies:
+
+- the component id (the host's own hostname, on every line) is replaced
+  unconditionally with the constant `nhp-server`;
+- the `DST=` token is removed from every event line — it is always this host's
+  own address;
+- a line whose `SRC` is one of **our own** addresses is dropped whole and
+  counted; same for an address on the **removals** list;
+- a budget line keeps only `EVENT_LOG_BUDGET_EXHAUSTED BYTES=<n>` — the free
+  text after it is not something the exporter has read;
+- a line with an unknown tag, an unknown key or a malformed value is counted,
+  and by default (`-strict`) **refuses the whole day**: an unrecognised field
+  in a future build may carry something nobody has looked at;
+- source addresses are otherwise kept **verbatim** (compressed and expanded
+  IPv6, IPv4-mapped, all of it).
+
+Then an **independent** second pass (`validateExported`) re-reads the file on
+disk with only the deny lists in hand: every line must parse, carry the
+constant component id, hold no `DST`, hold only whitelisted keys with
+well-formed values, hold no own or removed address in any position, and match
+no `host:` / `re:` / address text rule. Any violation deletes the output,
+exits **3** and prints only the line number and the rule name — never the
+content. An empty deny list is refused outright.
+
+**The deny list** is `deploy/config-templates/xdpstats/deny.txt`, rendered by
+`deploy-xdpstats` with the six current host addresses plus the VPC subnet,
+`169.254.0.0/16`, `host:.opennhp.org`, an EC2 instance-id regex and an
+`ip-10-…ec2.internal` regex, and installed at `~/xdpstats/deny.txt`. The
+deploy gate refuses a render that is missing any current address or still has
+an unrendered variable. Historical addresses of replaced instances must be
+added by hand — the cache goes back 90 days.
+
+**Idempotency is the repository's HEAD, not a local state file.** A day is
+skipped when the sha256 of the *uncompressed* staged file equals that of the
+published one and its manifest exists, so a different gzip implementation
+cannot turn an identical day into a new commit. Pushes race the dataset's
+`aggregate-data` bot by design, so a rejected push is retried with
+`git pull --rebase` (3 attempts).
+
+**Removals.** `removals.txt` lives in `nhp-dataset` itself (one IP or CIDR per
+line, `#` comments; the path can be pointed at a private file with
+`XDPSTATS_DATASET_REMOVALS`). A request is honoured for new exports
+immediately, and for a published day with
+`xdpstats-publish.sh --re-export <day>` — from the raw cache when it still has
+the day, otherwise from the published, already-sanitized file (the sanitizer
+is idempotent, which is what makes that safe). **This is a HEAD-level
+removal**: git history keeps the old blob, exactly as `nhp-dataset`'s
+`PRIVACY.md` says, and a thorough purge is a maintainer's manual
+`git filter-repo`.
+
+**Off by default.** `XDPSTATS_DATASET_PUBLISH` in `/etc/nhp-xdpstats-dataset`
+gates the run, and `deploy-xdpstats` only writes `1` — and only enables the
+timer — when the workflow's `dataset_publish` input is `yes`. With `no` the
+timer is explicitly disabled, so turning the input back off stops publishing.
+`--stage-only` is the one mode that runs with publishing off: it sanitizes the
+most recent finished day, prints the manifest and the first 20 sanitized lines
+and commits nothing, which is how the first day is reviewed by a human before
+the switch is thrown.
+
+**Credentials.** A dedicated ed25519 deploy key
+(`nhp_dataset_deploy_private_key/_public_key` in `opennhp/demo`), write access
+to `nhp-dataset` and nothing else, 0600 on the relay, with GitHub's host keys
+pinned in `deploy/config-templates/xdpstats/github_known_hosts`
+(`StrictHostKeyChecking=yes`, never TOFU). It cannot produce a Verified
+commit signature, which `nhp-dataset`'s `CONTRIBUTING.md` asks for; the repo
+has no ruleset and `main` is unprotected, and an optional
+`nhp_dataset_signing_private_key` signs the *manifest* if the dataset side
+wants that.
+
+**Known limits, by design.** `[NHP-STAT]` aggregates still contain the packet
+counts of removed addresses (they cannot be subtracted from a total); the
+`partial` / `restart` flags come from the sanitized file, so a day is
+described by what is actually published; and a day's missing minutes (the
+filter is detached across every deploy, crash and reboot) are listed in
+`data/opennhp/COVERAGE.md`, which the publisher regenerates because the
+manifest schema is closed and cannot carry a missing-day list.
+
 ### `opennhp/demo` schema
 
 The secret is JSON; fields are added idempotently by scripts and workflows.
@@ -989,6 +1085,9 @@ run (triggered by the `deploy-demo-v2` workflow).
 | `ssh_host_keys` | `infra-demo` workflow on `apply` | CI `known_hosts` for strict host key checking |
 | `stats_collector_ssh_private_key` | `scripts/generate-nhp-keys.sh` (idempotent; ed25519 via `ssh-keygen -t ed25519 -N ""`) | relay host's `~/.ssh/stats_collector_key` (installed by `deploy-xdpstats`); used by `xdpstats-collect.sh` to pull from nhp-server |
 | `stats_collector_ssh_public_key` | same | nhp-server's `~ec2-user/.ssh/authorized_keys` (appended by `deploy-server` with `command=…/nhp-xdplog-export.sh`,no-*); verified to match the private half before install |
+| `nhp_dataset_deploy_private_key` | `scripts/generate-nhp-keys.sh` (idempotent; ed25519 via `ssh-keygen -t ed25519 -N ""`) | relay host's `~/.ssh/nhp_dataset_key` (installed by `deploy-xdpstats`); pushes sanitized XDP logs to `OpenNHP/nhp-dataset` |
+| `nhp_dataset_deploy_public_key` | same | registered **by hand** on `OpenNHP/nhp-dataset` as a deploy key with write access (see `terraform/demo/RUNBOOK.md`); verified to match the private half before install |
+| `nhp_dataset_signing_private_key` | same (idempotent; PKCS#8 PEM ed25519 via `openssl genpkey -algorithm ed25519`) | optional `-sign-key` for `xdplog-report export`; its public half belongs in `nhp-dataset`'s `vendors/opennhp/signing-key.pub`. Unsigned manifests (`signature: null`) are accepted, so this is optional |
 
 > Cluster 2 has been decommissioned. The corresponding fields
 > (`nhp_jsagent2_*`, `nhp_server2_*`, `nhp_ac2_*`) used to be listed here

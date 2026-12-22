@@ -1,0 +1,47 @@
+# systemd unit for the nhp-dataset publisher.
+#
+# Installed on the RELAY host by deploy-xdpstats and driven by
+# xdpstats-publish.timer (01:10 UTC, after the collector's 00:20 tick). It
+# sanitizes the finished UTC days in ~/xdpstats/raw/server and commits them to
+# OpenNHP/nhp-dataset, keeping full source addresses and removing only our own
+# infrastructure identifiers.
+#
+# It is a separate unit from xdpstats.service on purpose: a publishing failure
+# must not stop the stats site from being rebuilt, and this unit needs network
+# access and a git deploy key the collector's sandbox does not have.
+#
+# Publishing is off unless /etc/nhp-xdpstats-dataset sets
+# XDPSTATS_DATASET_PUBLISH=1; the script exits 0 without touching anything
+# otherwise, and deploy-xdpstats only enables the timer when the workflow's
+# dataset_publish input is "yes".
+#
+# OnFailure is deliberately unset: there is no alerting channel in the demo
+# stack yet. A failed run shows up as a failed unit, a line in
+# ~/xdpstats/publish.log and the ~/xdpstats/publish.failed marker.
+
+[Unit]
+Description=Publish nhp-server XDP logs to OpenNHP/nhp-dataset
+Documentation=https://github.com/OpenNHP/nhp-dataset
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ec2-user
+Group=ec2-user
+WorkingDirectory=/home/ec2-user/xdpstats
+EnvironmentFile=-/etc/nhp-xdpstats-dataset
+# The script protects itself with a non-blocking flock on
+# ~/xdpstats/.publish.lock, so an overlapping timer tick and a manual start is
+# a no-op. The lock must NOT also be taken here: flock is per open file
+# description, so a lock held by this unit's process would make the script's
+# own attempt fail and every run would exit 0 having done nothing.
+ExecStart=/home/ec2-user/xdpstats/xdpstats-publish.sh
+TimeoutStartSec=30min
+
+ReadWritePaths=/home/ec2-user/xdpstats
+ReadWritePaths=/home/ec2-user/.ssh
+
+NoNewPrivileges=true
+ProtectSystem=full
+PrivateTmp=true

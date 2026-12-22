@@ -1,0 +1,17 @@
+# Fires xdpstats-publish.service at 01:10 UTC, after the collector's 00:20 tick
+# has pulled the finished day into the raw cache. Persistent=true so a missed
+# window (a reboot, a stopped timer) is caught up rather than skipped: a day
+# that is never published is a day that is lost when the 90-day raw cache
+# prunes it.
+
+[Unit]
+Description=Publish nhp-server XDP logs to OpenNHP/nhp-dataset (daily)
+
+[Timer]
+OnCalendar=*-*-* 01:10:00 UTC
+AccuracySec=1min
+Persistent=true
+Unit=xdpstats-publish.service
+
+[Install]
+WantedBy=timers.target

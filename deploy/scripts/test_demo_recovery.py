@@ -1,0 +1,87 @@
+import hashlib
+import io
+import sqlite3
+from contextlib import closing
+import tarfile
+import unittest
+
+from check_demo_recovery import PAYLOAD, verify, restore_database
+
+
+def sample(role, extra=(), omit=None, tamper=None):
+    prefix = f"home/ec2-user/nhp-{role}/"
+    paths = [prefix + p for p in PAYLOAD[role]]
+    paths += [prefix + "etc/config.toml", f"etc/systemd/system/nhp-{role}d.service"]
+    if role == "server":
+        paths += [prefix + "etc/xdp.toml", prefix + "data/nhp_server.db",
+                  "etc/systemd/system/nhp-serverd.service.d/10-ebpf.conf"]
+    else:
+        paths += ["etc/systemd/system/nhp-acd.service.d/10-ebpf-backstop.conf",
+                  "etc/systemd/system/nhp-ac-backstop-boot.service",
+                  "usr/local/sbin/nhp-ac-backstop.sh"]
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w:gz") as archive:
+        for p in paths + list(extra):
+            if omit and p.endswith(omit):
+                continue
+            entry = tarfile.TarInfo(p)
+            entry.mode = 0o755
+            content = b"y" if tamper and p.endswith(tamper) else b"x"
+            if p.endswith("nhp_server.db"):
+                with closing(sqlite3.connect(":memory:")) as db:
+                    db.executescript("CREATE TABLE agent_keys(id INTEGER); CREATE TABLE otp_records(id INTEGER);")
+                    content = db.serialize()
+            entry.size = len(content)
+            archive.addfile(entry, io.BytesIO(content))
+    data.seek(0)
+    return data
+
+
+class Recovery(unittest.TestCase):
+    def setUp(self):
+        self.hashes = {r: dict.fromkeys(files, hashlib.sha256(b"x").hexdigest())
+                       for r, files in PAYLOAD.items()}
+
+    def test_invalid_database(self):
+        with self.assertRaises(sqlite3.Error):
+            restore_database(b"broken")
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute("CREATE TABLE agent_keys(id INTEGER PRIMARY KEY)")
+            with self.assertRaisesRegex(ValueError, "identity tables"):
+                restore_database(db.serialize())
+            db.execute("CREATE TABLE otp_records(id INTEGER REFERENCES agent_keys(id))")
+            db.execute("INSERT INTO otp_records VALUES (42)")
+            with self.assertRaisesRegex(ValueError, "invalid references"):
+                restore_database(db.serialize())
+
+    def test_matched(self):
+        for r in PAYLOAD:
+            verify(r, sample(r), self.hashes[r])
+
+    def test_wrong_payload(self):
+        for r, paths in PAYLOAD.items():
+            for path in paths:
+                with self.subTest(role=r, path=path), self.assertRaises(ValueError):
+                    verify(r, sample(r, tamper=path), self.hashes[r])
+
+    def test_partial_manifest(self):
+        del self.hashes["ac"]["etc/tc_egress.o"]
+        with self.assertRaises(ValueError):
+            verify("ac", sample("ac"), self.hashes["ac"])
+
+    def test_missing_state(self):
+        for r, suffix in [("ac", "backstop.sh"), ("server", "nhp_server.db"),
+                          ("server", "10-ebpf.conf"), ("ac", "nhp-acd.service")]:
+            with self.subTest(path=suffix), self.assertRaises(ValueError):
+                verify(r, sample(r, omit=suffix), self.hashes[r])
+
+    def test_unsafe_state(self):
+        for name in ["../etc", "/etc", "p/./x", "db.db-wal", "db.db-shm",
+                     "home/ec2-user/nhp-ac/etc/config.toml",
+                     "home/ec2-user/nhp-server/etc/config.toml"]:
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                verify("server", sample("server", [name]), self.hashes["server"])
+
+
+if __name__ == "__main__":
+    unittest.main()

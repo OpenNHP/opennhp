@@ -4351,7 +4351,11 @@ jobs:
           scp $SSH_OPTS ~/.ssh/nhp_dataset_key $TARGET:/tmp/nhp_dataset_key
           scp $SSH_OPTS repo/deploy/config-templates/xdpstats/github_known_hosts $TARGET:/tmp/known_hosts_dataset
           scp $SSH_OPTS /tmp/deny.txt $TARGET:/tmp/deny.txt
-          scp $SSH_OPTS repo/deploy/scripts/xdpstats-publish.sh $TARGET:$REMOTE_DIR/xdpstats-publish.sh
+          # Staged in /tmp like every other artifact: the install below has to
+          # set the mode (the unit runs the script as ec2-user, 0750), and
+          # `install src dst` with src == dst fails outright on GNU coreutils
+          # ("are the same file") and takes the whole job down with it.
+          scp $SSH_OPTS repo/deploy/scripts/xdpstats-publish.sh $TARGET:/tmp/xdpstats-publish.sh
           scp $SSH_OPTS repo/deploy/scripts/xdpstats-publish.service $TARGET:/tmp/xdpstats-publish.service
           scp $SSH_OPTS repo/deploy/scripts/xdpstats-publish.timer   $TARGET:/tmp/xdpstats-publish.timer
 
@@ -4364,12 +4368,13 @@ jobs:
              install -m 0600 /tmp/nhp_dataset_key \$HOME/.ssh/nhp_dataset_key; \
              install -m 0644 /tmp/known_hosts_dataset \$HOME/.ssh/known_hosts_dataset; \
              install -m 0640 /tmp/deny.txt $REMOTE_DIR/deny.txt; \
-             install -m 0750 $REMOTE_DIR/xdpstats-publish.sh $REMOTE_DIR/xdpstats-publish.sh; \
+             install -m 0750 /tmp/xdpstats-publish.sh $REMOTE_DIR/xdpstats-publish.sh; \
              sudo install -m 0644 /tmp/xdpstats-publish.service /etc/systemd/system/xdpstats-publish.service; \
              sudo install -m 0644 /tmp/xdpstats-publish.timer   /etc/systemd/system/xdpstats-publish.timer; \
              printf 'XDPSTATS_DATASET_PUBLISH=%s\n' '$PUBLISH' | sudo tee /etc/nhp-xdpstats-dataset >/dev/null; \
              sudo systemctl daemon-reload; \
              rm -f /tmp/nhp_dataset_key /tmp/known_hosts_dataset /tmp/deny.txt \
+                   /tmp/xdpstats-publish.sh \
                    /tmp/xdpstats-publish.service /tmp/xdpstats-publish.timer"
 
           if [ "$PUBLISH" != "1" ]; then

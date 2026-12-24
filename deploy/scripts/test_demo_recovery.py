@@ -4,8 +4,9 @@ import sqlite3
 from contextlib import closing
 import tarfile
 import unittest
+from unittest.mock import patch
 
-from check_demo_recovery import PAYLOAD, verify, restore_database
+from check_demo_recovery import PAYLOAD, decrypt, verify, restore_database
 
 
 def sample(role, extra=(), omit=None, tamper=None):
@@ -29,7 +30,8 @@ def sample(role, extra=(), omit=None, tamper=None):
             content = b"y" if tamper and p.endswith(tamper) else b"x"
             if p.endswith("nhp_server.db"):
                 with closing(sqlite3.connect(":memory:")) as db:
-                    db.executescript("CREATE TABLE agent_keys(id INTEGER); CREATE TABLE otp_records(id INTEGER);")
+                    db.executescript("CREATE TABLE agent_keys(usr_id, dev_id, public_key);"
+                                     "CREATE TABLE otp_records(usr_id, dev_id, otp_code, pub_key);")
                     content = db.serialize()
             entry.size = len(content)
             archive.addfile(entry, io.BytesIO(content))
@@ -50,9 +52,25 @@ class Recovery(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "identity tables"):
                 restore_database(db.serialize())
             db.execute("CREATE TABLE otp_records(id INTEGER REFERENCES agent_keys(id))")
+            with self.assertRaisesRegex(ValueError, "identity columns"):
+                restore_database(db.serialize())
             db.execute("INSERT INTO otp_records VALUES (42)")
             with self.assertRaisesRegex(ValueError, "invalid references"):
                 restore_database(db.serialize())
+
+    @patch("check_demo_recovery.subprocess.run")
+    def test_require_encryption(self, run):
+        ok = b"[GNUPG:] DECRYPTION_OKAY\n"
+        for status in (b"[GNUPG:] PLAINTEXT\n", ok * 2, ok + b"[GNUPG:] DECRYPTION_FAILED\n"):
+            run.return_value.stderr = status
+            with self.assertRaises(ValueError):
+                decrypt(b"input")
+        run.return_value.stderr = ok
+        self.assertEqual(decrypt(b"input"), run.return_value.stdout)
+
+    def test_list_manifest(self):
+        with self.assertRaises(ValueError):
+            verify("ac", sample("ac"), list(PAYLOAD["ac"]))
 
     def test_matched(self):
         for r in PAYLOAD:

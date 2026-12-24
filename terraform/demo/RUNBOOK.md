@@ -70,8 +70,9 @@ python3 deploy/scripts/check_demo_recovery.py "$role" "$encrypted_backup" "$rece
 
 The check decrypts in memory. It compares the daemon and packet filters
 and checks for required startup files. For Server, it also restores the SQLite
-database in memory and checks integrity, foreign keys and the presence of
-both identity tables. It does not write service files, verify
+database in memory and checks integrity, any defined foreign keys and the
+required columns in both identity tables. Keep enough free memory for the
+archive, decrypted data and two database copies. It does not write service files, verify
 live database consistency, verify all credentials, or permit a replacement.
 Do not send backups or keys to CI or to an isolated boot candidate.
 Before a protected restore, quiesce the original service and capture a

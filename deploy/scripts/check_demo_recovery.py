@@ -4,16 +4,16 @@ The operator supplies the encrypted archive digest and a separate reviewed
 build manifest. Never extract identity data or start a service here.
 """
 import argparse
-from contextlib import closing
-import sqlite3
 import hashlib
 import io
 import json
-from pathlib import Path
 import resource
+import sqlite3
 import subprocess
 import sys
 import tarfile
+from contextlib import closing
+from pathlib import Path
 
 
 PAYLOAD = {
@@ -25,10 +25,13 @@ PAYLOAD = {
 def restore_database(data):
     # Exercise the SQLite backup API without putting identity data on disk.
     with closing(sqlite3.connect(":memory:")) as source, closing(sqlite3.connect(":memory:")) as restored:
+        for connection in (source, restored):
+            connection.execute("PRAGMA trusted_schema=OFF")
+            connection.execute("PRAGMA temp_store=MEMORY")
+            if hasattr(sqlite3, "SQLITE_DBCONFIG_DEFENSIVE"):
+                connection.setconfig(sqlite3.SQLITE_DBCONFIG_DEFENSIVE, True)
         source.deserialize(data)
         source.backup(restored)
-        restored.execute("PRAGMA trusted_schema=OFF")
-        restored.execute("PRAGMA temp_store=MEMORY")
         restored.execute("PRAGMA query_only=ON")
         if restored.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
             raise ValueError("Database integrity check failed")
@@ -37,10 +40,15 @@ def restore_database(data):
         tables = {row[0] for row in restored.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not {"agent_keys", "otp_records"} <= tables:
             raise ValueError("Missing Server identity tables")
+        for table, fields in (("agent_keys", {"usr_id", "dev_id", "public_key"}),
+                              ("otp_records", {"usr_id", "dev_id", "otp_code", "pub_key"})):
+            columns = {row[1] for row in restored.execute(f"PRAGMA table_info({table})")}
+            if not fields <= columns:
+                raise ValueError("Wrong identity columns")
 
 
 def verify(role, stream, hashes):
-    if set(hashes) != PAYLOAD[role]:
+    if not isinstance(hashes, dict) or set(hashes) != PAYLOAD[role]:
         raise ValueError("Incomplete build reference")
     unit = f"nhp-{role}d"
     root = f"home/ec2-user/nhp-{role}/"
@@ -78,6 +86,18 @@ def verify(role, stream, hashes):
         raise ValueError("Missing service recovery file")
 
 
+def decrypt(encrypted):
+    result = subprocess.run(
+        ["gpg", "--batch", "--quiet", "--no-auto-key-retrieve", "--status-fd=2", "--decrypt"],
+        input=encrypted, capture_output=True, check=True,
+    )
+    status = result.stderr.splitlines()
+    if (status.count(b"[GNUPG:] DECRYPTION_OKAY") != 1
+            or b"[GNUPG:] DECRYPTION_FAILED" in status):
+        raise ValueError("Expected one successful decryption")
+    return result.stdout
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("role", choices=PAYLOAD)
@@ -87,13 +107,11 @@ def main():
     args = parser.parse_args()
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     encrypted = args.archive.read_bytes()
-    if hashlib.sha256(encrypted).hexdigest() != args.sha256:
+    if hashlib.sha256(encrypted).hexdigest() != args.sha256.strip().lower():
         sys.exit("Encrypted archive digest mismatch")
     hashes = json.loads(args.manifest.read_bytes())["hashes"][args.role]
     # Authenticate and finish decryption before processing any member.
-    result = subprocess.run(["gpg", "--batch", "--quiet", "--decrypt"],
-                            input=encrypted, capture_output=True, check=True)
-    verify(args.role, io.BytesIO(result.stdout), hashes)
+    verify(args.role, io.BytesIO(decrypt(encrypted)), hashes)
     print(f"{args.role}: daemon and filter files match the reviewed build")
 
 

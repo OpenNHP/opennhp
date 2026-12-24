@@ -57,6 +57,14 @@ build manifest private. Verify the GitHub build archive digest and exact
 deployment commit before preparing the manifest. Do not derive expected
 binary hashes from the recovery backup.
 
+Keep the encrypted archive at or below 256 MiB. For a live Server in WAL
+mode, use the SQLite backup API to capture all committed writes. Close the
+destination and reopen **only the snapshot**. Run `PRAGMA journal_mode=DELETE`
+on that copy and require the result `delete`. Check database integrity and
+close the snapshot before archiving it. Never copy a live main file alone,
+patch its header or change the live journal mode. For AC, any legacy
+`etc/nhp_ebpf_xdp.o` must match the current AC XDP object.
+
 Use a JSON object with a `hashes` field indexed by role. For `server`, include
 the SHA-256 of `nhp-serverd` and `etc/nhp_server_xdp.o`. For `ac`, include
 `nhp-acd`, `etc/nhp_ac_xdp.o` and `etc/tc_egress.o`. Each key is the path

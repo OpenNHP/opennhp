@@ -4,6 +4,8 @@ import sqlite3
 from contextlib import closing
 import tarfile
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from check_demo_recovery import PAYLOAD, decrypt, verify, restore_database
@@ -75,6 +77,35 @@ class Recovery(unittest.TestCase):
     def test_matched(self):
         for r in PAYLOAD:
             verify(r, sample(r), self.hashes[r])
+
+    def test_live_wal_snapshot(self):
+        with TemporaryDirectory() as tmp:
+            live, snapshot = Path(tmp) / "live.db", Path(tmp) / "snapshot.db"
+            with closing(sqlite3.connect(live)) as db, closing(sqlite3.connect(snapshot)) as copy:
+                self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone(), ("wal",))
+                db.execute("PRAGMA wal_autocheckpoint=0")
+                db.executescript("CREATE TABLE agent_keys(usr_id, dev_id, public_key);"
+                                 "CREATE TABLE otp_records(usr_id, dev_id, otp_code, pub_key);")
+                db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                with db:
+                    db.execute("INSERT INTO agent_keys VALUES (1, 2, 3)")
+                self.assertGreater(Path(str(live) + "-wal").stat().st_size, 0)
+                with self.assertRaisesRegex(ValueError, "standalone"):
+                    restore_database(live.read_bytes())
+                db.backup(copy)
+                self.assertEqual(copy.execute("PRAGMA journal_mode=DELETE").fetchone(), ("delete",))
+                self.assertEqual(db.execute("PRAGMA journal_mode").fetchone(), ("wal",))
+            data = snapshot.read_bytes()
+            restore_database(data)
+            with closing(sqlite3.connect(":memory:")) as result:
+                result.deserialize(data)
+                self.assertEqual(result.execute("SELECT * FROM agent_keys").fetchall(), [(1, 2, 3)])
+
+    def test_legacy_ac_filter(self):
+        legacy = "home/ec2-user/nhp-ac/etc/nhp_ebpf_xdp.o"
+        verify("ac", sample("ac", [legacy]), self.hashes["ac"])
+        with self.assertRaises(ValueError):
+            verify("ac", sample("ac", [legacy], tamper=legacy), self.hashes["ac"])
 
     def test_wrong_payload(self):
         for r, paths in PAYLOAD.items():

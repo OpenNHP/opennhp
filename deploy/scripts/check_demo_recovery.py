@@ -23,6 +23,9 @@ PAYLOAD = {
 
 
 def restore_database(data):
+    # The backup writer normalizes the completed snapshot, never the live DB.
+    if data[18:20] == b"\x02\x02":
+        raise ValueError("Require a standalone Server snapshot in DELETE mode")
     # Exercise the SQLite backup API without putting identity data on disk.
     with closing(sqlite3.connect(":memory:")) as source, closing(sqlite3.connect(":memory:")) as restored:
         for connection in (source, restored):
@@ -72,6 +75,8 @@ def verify(role, stream, hashes):
                 raise ValueError("Mixed service identities")
             if name.endswith((".db-shm", ".db-wal", ".db-journal")):
                 raise ValueError("Require a consistent database snapshot")
+            if role == "ac" and name == root + "etc/nhp_ebpf_xdp.o":
+                expected[name] = hashes["etc/nhp_ac_xdp.o"]
             if name in expected or name in required:
                 if not member.isfile() or not 0 < member.size <= 200_000_000:
                     raise ValueError("Invalid service file")
@@ -106,11 +111,13 @@ def main():
     parser.add_argument("manifest", type=Path)
     args = parser.parse_args()
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    if args.archive.stat().st_size > 256 * 1024 * 1024:
+        raise ValueError("Recovery archive exceeds 256 MiB")
     encrypted = args.archive.read_bytes()
     if hashlib.sha256(encrypted).hexdigest() != args.sha256.strip().lower():
         sys.exit("Encrypted archive digest mismatch")
     hashes = json.loads(args.manifest.read_bytes())["hashes"][args.role]
-    # Authenticate and finish decryption before processing any member.
+    # The independent receipt binds the input. Decryption does not identify the sender.
     verify(args.role, io.BytesIO(decrypt(encrypted)), hashes)
     print(f"{args.role}: daemon and filter files match the reviewed build")
 

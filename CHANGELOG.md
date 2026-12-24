@@ -75,6 +75,75 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **ci:** the js-agent SDK's unit tests run on every pull request.
   `npm run test:run` only ran in the deploy pipeline, so a browser-side protocol break — the re-knock cookie exchange above — could reach the demo with a green pipeline.
 
+## [1.2.0](https://github.com/OpenNHP/opennhp/compare/v1.1.0...v1.2.0) (2026-12-24)
+
+
+### Features
+
+* **ac:** enable fail-closed in shipped configurations ([2c169a2](https://github.com/OpenNHP/opennhp/commit/2c169a2619674c204172653efcc0a0cf0c3edcf9))
+* **ac:** enable fail-closed in shipped configurations ([4e4c955](https://github.com/OpenNHP/opennhp/commit/4e4c955c2eff2dcdebcca85aa59c6a838e6ef080))
+* **agent:** add in-memory config source for SDK and embedded agents ([40ebe96](https://github.com/OpenNHP/opennhp/commit/40ebe96f079cca6ebcb0ac0897dd3c0117239c91))
+* **agent:** start the SDK agent with a stored key and register it by OTP ([93b27ae](https://github.com/OpenNHP/opennhp/commit/93b27ae5a7f32aa79448b1a9cf4ad1544ecfcb5f))
+* **ci:** add S3 GeoLite2 IP database download to demo deploy pipeline ([0987fc5](https://github.com/OpenNHP/opennhp/commit/0987fc5607b989fea1eb9c0cb1d9fffbf9e49a54))
+* **ci:** download GeoLite2 IP database from S3 in demo deploy ([78fa35a](https://github.com/OpenNHP/opennhp/commit/78fa35a0e70c536cad105f8a46b56d3766e955c5))
+* **ebpf:** export cumulative blocked-packet snapshots ([080fce9](https://github.com/OpenNHP/opennhp/commit/080fce93bcd357dca76ccd4774ff576d101ff387))
+* **stats:** publish a live packet total from the XDP counter and refresh logs hourly ([9f80874](https://github.com/OpenNHP/opennhp/commit/9f808744763cb39795ffebc860368a03c0515415))
+* **xdplog-report:** link OpenNHP and the nhp-dataset archive in the stats subtitle ([59e9dba](https://github.com/OpenNHP/opennhp/commit/59e9dbace4ad2201b5f61e6f4ef9497967abf85e))
+* **xdplog-report:** link OpenNHP and the nhp-dataset archive in the stats subtitle ([d30bf83](https://github.com/OpenNHP/opennhp/commit/d30bf831ac1b5bce42cd772218f917878b3d299b))
+
+
+### Bug Fixes
+
+* accept reordered Terraform dependency references in reviewed plans ([f3957a7](https://github.com/OpenNHP/opennhp/commit/f3957a731b9a8fc43b2e2e3971b1f7d996d6be75))
+* **ac:** clean up XDP and HTTPS when Start fails ([4fa2d45](https://github.com/OpenNHP/opennhp/commit/4fa2d45c496015e4d39d7f9dd7a6b5d985cd0530))
+* **ac:** fall back to legacy XDP object name on upgrade ([3148335](https://github.com/OpenNHP/opennhp/commit/31483357c4ea16d165eaf20aa0e7e475cf0e15a0))
+* **ac:** rebuild the tracked XDP object from the current source ([76fc54a](https://github.com/OpenNHP/opennhp/commit/76fc54a6ed41f81c452a33fd9d36910e10077852))
+* **ac:** refuse to start when the initial etcd config has no valid server peers ([2311a7b](https://github.com/OpenNHP/opennhp/commit/2311a7b931774ee116bfbfde1ab049890931be19))
+* **ac:** refuse to start when the initial etcd config has no valid server peers ([2a252ab](https://github.com/OpenNHP/opennhp/commit/2a252aba2f133f734925f2729c3af0dbcb6f4f3a))
+* **agent:** harden SDK registration against races, hangs and OTP logging ([f41c2c6](https://github.com/OpenNHP/opennhp/commit/f41c2c6cf4dcea41f8908e4b09190ff6fe53e6a3))
+* **agent:** keep SDK registration in scope and tighten its results ([dc4df33](https://github.com/OpenNHP/opennhp/commit/dc4df331fc41a79ee7560fdc8d8c84d2dc38c116))
+* **build:** create release etc dirs before copying configs in acd/agentd ([479698e](https://github.com/OpenNHP/opennhp/commit/479698e3219a3ab4289a09bc2a6372dc02e4cc1e))
+* **build:** create release etc dirs before copying configs in acd/agentd ([6cd6702](https://github.com/OpenNHP/opennhp/commit/6cd6702cee8bfab0f6b0e18fa43566368535a5a5))
+* **ci:** align the CA guard shell with its test ([1ccefdd](https://github.com/OpenNHP/opennhp/commit/1ccefdd86262fcb5b5136f7fb193b399ef4c4d06))
+* **ci:** bind retained custody to the plan's secret version ([86f3c8e](https://github.com/OpenNHP/opennhp/commit/86f3c8ecd2d0ebff6b3b24ad8d61691b00f7d643))
+* **ci:** check the MaxMind DB metadata start marker the reader looks for ([b6cf6b5](https://github.com/OpenNHP/opennhp/commit/b6cf6b5faac521d3d786fdb0ed2f848aefe1675e))
+* **ci:** expire sensitive retained plans automatically ([299606b](https://github.com/OpenNHP/opennhp/commit/299606bdb75b9349c5f4ecf59e5a03f866f9da8d))
+* **ci:** normalize a gzip-compressed GeoLite2 mmdb before installing it ([88df6b1](https://github.com/OpenNHP/opennhp/commit/88df6b13892029ccffb5f63ead0e79967d29c244))
+* **ci:** quote the command in the ebpf-verify error message ([526cc86](https://github.com/OpenNHP/opennhp/commit/526cc8630646b9f2a8e45b2ff85f45b53061ea34))
+* **ci:** read secret custody from refreshed plan state ([fcef5ed](https://github.com/OpenNHP/opennhp/commit/fcef5ed53dfd6620432be39db70112e69a428d7f))
+* **ci:** require the collector to use the installed GeoLite2 database ([60c4cd6](https://github.com/OpenNHP/opennhp/commit/60c4cd6180adc56a7f1f180734cdc6d42852b5d5))
+* **ci:** retain and apply reviewed demo plans privately ([fe90a5f](https://github.com/OpenNHP/opennhp/commit/fe90a5ffc691c3e851c4ca392a7b81ba326937b3))
+* compare Terraform dependency references without order ([10f69ad](https://github.com/OpenNHP/opennhp/commit/10f69ad3cde4d71c630a50da4428f8e620c9dc1c))
+* **demo:** admit exact newer fixed vendor kernel pair ([89de62a](https://github.com/OpenNHP/opennhp/commit/89de62a6c0699e66f5f36798ff1df8ce8c808796))
+* **demo:** adopt DNS records left out of the Terraform state ([a6a872d](https://github.com/OpenNHP/opennhp/commit/a6a872d07fb079018e0f3788a77aeb4161072e41))
+* **demo:** harden the DNS record adoption in infra-demo ([6bf53dc](https://github.com/OpenNHP/opennhp/commit/6bf53dccb38976ef2ee3ce4818a2242c90cfd07c))
+* **demo:** keep the DNS token off the command line and compare ids ([0cc1b8a](https://github.com/OpenNHP/opennhp/commit/0cc1b8a4d8686790c59e66527a571da23c86af45))
+* **demo:** persist and verify the MPTCP host policy ([dcf9ced](https://github.com/OpenNHP/opennhp/commit/dcf9cede5f3e7521ee4102e51d69edf32f37bb2a))
+* **demo:** persist the MPTCP host policy before firewall preparation ([1b47ce2](https://github.com/OpenNHP/opennhp/commit/1b47ce22dad81e14af630674350c00bc79819ea1))
+* **demo:** read the DNS state and the import ids the way Terraform wants ([3786ded](https://github.com/OpenNHP/opennhp/commit/3786dedf401e14424b33133468428dd150fad137))
+* **demo:** replace the policy atomically and check its saved value ([49231b8](https://github.com/OpenNHP/opennhp/commit/49231b8fbf7e94c0b1d7012a16a26d93856ad84d))
+* **demo:** require explicit CA rotation during infrastructure apply ([30f1fd7](https://github.com/OpenNHP/opennhp/commit/30f1fd7eb82fc919b4707947774a25464d2c5ba4))
+* **demo:** require explicit CA rotation during infrastructure apply ([4fba325](https://github.com/OpenNHP/opennhp/commit/4fba3253c59d14ad0529c38e84d838197ac1e5c6))
+* **demo:** retire the auth-plugin.opennhp.org DNS record ([5c9aa6f](https://github.com/OpenNHP/opennhp/commit/5c9aa6fe73ec83f185db84df45a08ac33242b042))
+* **demo:** retire the auth-plugin.opennhp.org DNS record ([b4bbd36](https://github.com/OpenNHP/opennhp/commit/b4bbd36a4df6a5fc535d2e3ad435cc6e73ef155e))
+* **demo:** use self custody and record native boot proof ([4cd1139](https://github.com/OpenNHP/opennhp/commit/4cd1139603896c92b791cedccb7b70d5b8eff841))
+* **deploy:** gate packet sampler after collector key installation ([445111a](https://github.com/OpenNHP/opennhp/commit/445111aa7347756f1c63b784c193823274251df9))
+* **deploy:** keep legacy XDP object until the new binary is installed ([eac2fd3](https://github.com/OpenNHP/opennhp/commit/eac2fd3922eda2063a2fe6f072082af8bed704d4))
+* **deploy:** ship the AC XDP object under both names on config-only deploys ([67810c8](https://github.com/OpenNHP/opennhp/commit/67810c8e727560014224a57612033929ebd5ccfb))
+* **infra:** bound native packet-writer IAM permissions ([797f797](https://github.com/OpenNHP/opennhp/commit/797f7970e99e98650ae17d7ac6deac0736daafa6))
+* **infra:** import operator-created writer and refuse destructive plans ([2cc8e9f](https://github.com/OpenNHP/opennhp/commit/2cc8e9f52f20eb3f2962228676155ba4695a466b))
+* **infra:** import the operator-owned packet upload policy ([b048134](https://github.com/OpenNHP/opennhp/commit/b048134667f319f4937c502e0f9bb31b057ff394))
+* **infra:** prevent writer trust changes through recreation ([ae5e5c1](https://github.com/OpenNHP/opennhp/commit/ae5e5c119997441d437f410e7f37907ce88b0832))
+* keep daemon private keys out of shared demo configs ([3fa06b0](https://github.com/OpenNHP/opennhp/commit/3fa06b0ebb2db574951bff6a264f3aff4db351cd))
+* keep NHP private keys behind demo config artifact boundary ([aeb0117](https://github.com/OpenNHP/opennhp/commit/aeb01174836158f905be0c2409c7e89df409be3c))
+* **release:** sync SDK version with releases and show it on demo.opennhp.org ([0e38ee0](https://github.com/OpenNHP/opennhp/commit/0e38ee08d17ea922c307263852180ec7309ff7f9))
+* rename nhp_ebpf_xdp.o to nhp_ac_xdp.o for naming consistency ([625e84a](https://github.com/OpenNHP/opennhp/commit/625e84a632aa4db8e809a7cf2846bea581656c6b))
+* **stats:** prevent NHP_TOTAL_ATTACK_REGIONS from reporting 0 ([384a9cb](https://github.com/OpenNHP/opennhp/commit/384a9cb0c39b474c58006e0d4fa4777d888a87ab))
+* **stats:** reuse err in readSnap to satisfy govet shadow ([47cf94f](https://github.com/OpenNHP/opennhp/commit/47cf94fb956cf20acf19d972083317fbbaf6e554))
+* **stats:** validate exports and harden sampler deployment ([d3d4092](https://github.com/OpenNHP/opennhp/commit/d3d4092693423a2655401a09980ef8cfc2f04545))
+* **ui:** auto-fetch SDK version and display v1.1.0 on both sites ([2f76b45](https://github.com/OpenNHP/opennhp/commit/2f76b45b6855bad79008415a153e8a3f1cce1a94))
+* **xdplog-report:** keep published regions when a forced rebuild has no geo source ([0d6b9f5](https://github.com/OpenNHP/opennhp/commit/0d6b9f578a0d311726d9d2a6821b4fec73c8450e))
+
 ## 1.1.0 (2026-11-19)
 
 

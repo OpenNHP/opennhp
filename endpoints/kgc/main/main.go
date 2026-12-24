@@ -144,8 +144,7 @@ func GenerateUserFullKey(userId string, outputJson bool) error {
 		return err
 	}
 
-	declaredUserPubBytes := userFullKey.PubX.Bytes()
-	declaredUserPubBytes = append(declaredUserPubBytes, userFullKey.PubY.Bytes()...)
+	declaredUserPubBytes := kgc.EncodePair(userFullKey.PubX, userFullKey.PubY, k.Params().P)
 
 	if err := user.VerifyFullKey(userFullKey, userId); err != nil {
 		if outputJson {
@@ -197,7 +196,7 @@ func Sign(privateKey string, message string, outputJson bool) error {
 		return err
 	}
 
-	sig := base64.StdEncoding.EncodeToString(append(r.Bytes(), s.Bytes()...))
+	sig := base64.StdEncoding.EncodeToString(kgc.EncodePair(r, s, k.Params().N))
 
 	if outputJson {
 		json.NewEncoder(os.Stdout).Encode(map[string]string{

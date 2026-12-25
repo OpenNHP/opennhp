@@ -539,8 +539,9 @@ jobs:
             if ! ssh -i "$KEY_TMP" -o BatchMode=yes -o StrictHostKeyChecking=yes \
                   -o UserKnownHostsFile="$KNOWN_TMP" \
                   -o ProxyCommand="ssh -i $KEY_TMP -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KNOWN_TMP -W %h:%p ec2-user@$RELAY_IP" \
-                  ec2-user@"$host_ip" "ip -details link show | grep -q xdpgeneric"; then
-              echo "::error::No XDP program attached on nhp-$label (or the host is unreachable). Refusing to open all ports."
+                  ec2-user@"$host_ip" "systemctl is-active --quiet nhp-${label}d && sudo -n ip -j -details addr show" |
+                python3 "$GITHUB_WORKSPACE/deploy/scripts/check_demo_xdp.py" "$label" "$host_ip"; then
+              echo "::error::Cannot verify the running nhp-$label service and its XDP filter. Refusing to open all ports."
               echo "Run deploy-demo-v2, confirm the XDP filter is attached, then re-run." >&2
               exit 1
             fi

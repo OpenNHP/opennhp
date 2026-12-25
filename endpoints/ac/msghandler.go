@@ -142,16 +142,15 @@ func (a *UdpAC) HandleUdpACOperations(ppd *core.PacketParserData) (err error) {
 	return err
 }
 
-// ebpfTransports returns the transports a resource covers. No protocol means both.
-func ebpfTransports(protocol string) []string {
-	switch protocol {
-	case "", "any":
-		return []string{"tcp", "udp"}
-	case "tcp", "udp":
-		return []string{protocol}
-	default:
-		return nil
+// tcpPreAccessResource returns the resource that tcpTempAccessHandler opens for
+// dst, and false when that is left to udpTempAccessHandler. The agent contacts
+// both handlers and each opens its own transport, as in the ipset mode.
+func tcpPreAccessResource(dst common.NetAddress) (common.NetAddress, bool) {
+	if dst.Port == 0 {
+		// No map holds every port of one protocol on one destination.
+		dst.Protocol = "any"
 	}
+	return dst, dst.Protocol != "udp"
 }
 
 // ebpfAccessRule returns the map entry that lets srcIp use one transport of dst.
@@ -782,15 +781,12 @@ func (a *UdpAC) tcpTempAccessHandler(listener *net.TCPListener, timeoutSec int, 
 					return
 				}
 			case FilterMode_EBPFXDP:
-				dst := *dstAddr
-				if dst.Port == 0 {
-					// No map holds every port of one protocol on one destination.
-					dst.Protocol = "any"
+				dst, ok := tcpPreAccessResource(*dstAddr)
+				if !ok {
+					continue
 				}
-				for _, transport := range ebpfTransports(dst.Protocol) {
-					if err = addEbpfAccess(srcAddrIp, &dst, transport, openTimeSec); err != nil {
-						return
-					}
+				if err = addEbpfAccess(srcAddrIp, &dst, "tcp", openTimeSec); err != nil {
+					return
 				}
 			default:
 				log.Error("[HandleAccessControl] unsupported FilterMode: %d (expected 0=IPTABLES or 1=EBPFXDP)", a.config.FilterMode)
@@ -904,10 +900,8 @@ func (a *UdpAC) udpTempAccessHandler(conn *net.UDPConn, timeoutSec int, dstAddrs
 						return
 					}
 				case FilterMode_EBPFXDP:
-					for _, transport := range ebpfTransports(dstAddr.Protocol) {
-						if err = addEbpfAccess(srcAddrIp, dstAddr, transport, openTimeSec); err != nil {
-							return
-						}
+					if err = addEbpfAccess(srcAddrIp, dstAddr, "udp", openTimeSec); err != nil {
+						return
 					}
 				default:
 					log.Error("[HandleAccessControl] unsupported FilterMode: %d (expected 0=IPTABLES or 1=EBPFXDP)", a.config.FilterMode)

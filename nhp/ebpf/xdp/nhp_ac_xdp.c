@@ -954,9 +954,9 @@ static __always_inline int filter_ingress(struct xdp_md *ctx) {
     ct_key.flags = CT_DIR_INGRESS;
     struct conn_value *existing_val;
 
-    /* The (peer, AC) pair a knock for an "any"-protocol resource writes. Looked
-     * up here rather than with the other whitelists below because the reverse
-     * branch needs it too -- see there. */
+    /* The (peer, AC) pair a knock writes for a resource that names neither a
+     * protocol nor a port. Looked up here rather than with the other whitelists
+     * below because the reverse branch needs it too -- see there. */
     struct sdwhitelist_key sdkey = {
         .src_ip = iph->saddr,
         .dst_ip = iph->daddr
@@ -1251,7 +1251,7 @@ static __always_inline int filter_ingress(struct xdp_md *ctx) {
              * host). The AC's own channel to the server is admitted by this
              * entry and by nothing else, so keeping it would take the AC off
              * the air for the length of the grace. The port-scoped entries
-             * below carry the grace instead; a knock writes both. */
+             * below carry the grace instead. */
             bpf_map_delete_elem(&sdwhitelist, &sdkey);
             record_event(ctx, ACT_AC_DROP_KNOCK_EXPIRED, iph, ct_key.sport, ct_key.dport, 0, true, false);
             return XDP_DROP;

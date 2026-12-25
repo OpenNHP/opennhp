@@ -469,6 +469,8 @@ The source address is the other way round and is already right: it is the raw ad
 
 **One shape still differs from the `ipset` mode.** A resource with a protocol but no port (`"tcp"`, all ports) has no matching map, so in the eBPF mode a knock for it opens no port for the address that knocked. Name the port, or leave the protocol empty.
 
+Pre-access (`IpPassMode = 2`) is the exception: the agent contacts a temporary TCP port and a temporary UDP port, and each opens its own protocol, as in the `ipset` mode. For any resource without a port, the TCP one writes an `sdwhitelist` entry, which opens everything on that address.
+
 ### The reverse branch, and `knock_peers`
 
 The AC is a client too — it talks to the nhp-server, to resolvers, to package mirrors. The replies to those flows have to come back in, and the only way to tell them apart from a knock-authorised flow is to know which flows the *AC* opened.

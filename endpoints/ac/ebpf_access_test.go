@@ -1,7 +1,6 @@
 package ac
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/OpenNHP/opennhp/nhp/common"
@@ -22,30 +21,58 @@ func TestEbpfAccessRuleKeepsThePort(t *testing.T) {
 	everything := rule{ebpf.MapTypeSdWhitelist, ebpf.EbpfRuleParams{SrcIP: src, DstIP: dst}}
 
 	for _, tt := range []struct {
-		protocol string
-		port     int
-		want     []rule
+		protocol, transport string
+		port                int
+		want                rule
 	}{
-		{"", 443, []rule{port("tcp", 443), port("udp", 443)}},
-		{"any", 443, []rule{port("tcp", 443), port("udp", 443)}},
-		{"tcp", 443, []rule{port("tcp", 443)}},
-		{"udp", 443, []rule{port("udp", 443)}},
-		{"icmp", 443, nil},
-		{"", 0, []rule{everything, everything}},
-		{"any", 0, []rule{everything, everything}},
+		{"", "tcp", 443, port("tcp", 443)},
+		{"", "udp", 443, port("udp", 443)},
+		{"any", "tcp", 443, port("tcp", 443)},
+		{"any", "udp", 443, port("udp", 443)},
+		{"tcp", "tcp", 443, port("tcp", 443)},
+		{"udp", "udp", 443, port("udp", 443)},
+		{"", "tcp", 0, everything},
+		{"any", "udp", 0, everything},
 	} {
-		addr := &common.NetAddress{Ip: dst, Port: tt.port, Protocol: tt.protocol}
-		var got []rule
-		for _, transport := range ebpfTransports(tt.protocol) {
-			mapType, params := ebpfAccessRule(src, addr, transport)
-			got = append(got, rule{mapType, params})
-		}
-		if !slices.Equal(got, tt.want) {
-			t.Errorf("protocol %q, port %d: got %+v, want %+v", tt.protocol, tt.port, got, tt.want)
+		mapType, params := ebpfAccessRule(src, &common.NetAddress{Ip: dst, Port: tt.port, Protocol: tt.protocol}, tt.transport)
+		if got := (rule{mapType, params}); got != tt.want {
+			t.Errorf("protocol %q, port %d, transport %s: got %+v, want %+v", tt.protocol, tt.port, tt.transport, got, tt.want)
 		}
 	}
 	// One protocol without a port must not open the other protocol.
 	if mapType, _ := ebpfAccessRule(src, &common.NetAddress{Ip: dst, Protocol: "tcp"}, "tcp"); mapType == ebpf.MapTypeSdWhitelist {
 		t.Error("a tcp resource without a port opens everything")
+	}
+}
+
+// The TCP pre-access handler must open its port whatever the protocol is
+// called, or the agent has no access and the log does not say why.
+func TestTCPPreAccessResource(t *testing.T) {
+	for _, tt := range []struct {
+		protocol string
+		port     int
+		want     bool
+		mapType  int
+	}{
+		{"", 443, true, ebpf.MapTypeWhitelist},
+		{"any", 443, true, ebpf.MapTypeWhitelist},
+		{"tcp", 443, true, ebpf.MapTypeWhitelist},
+		{"TCP", 443, true, ebpf.MapTypeWhitelist},
+		{"icmp", 443, true, ebpf.MapTypeWhitelist},
+		{"udp", 443, false, 0}, // left to the UDP handler
+		{"tcp", 0, true, ebpf.MapTypeSdWhitelist},
+		{"udp", 0, true, ebpf.MapTypeSdWhitelist},
+	} {
+		dst, ok := tcpPreAccessResource(common.NetAddress{Ip: "198.51.100.1", Port: tt.port, Protocol: tt.protocol})
+		if ok != tt.want {
+			t.Errorf("protocol %q, port %d: opened by the TCP handler = %v, want %v", tt.protocol, tt.port, ok, tt.want)
+		}
+		if !ok {
+			continue
+		}
+		mapType, params := ebpfAccessRule("192.0.2.1", &dst, "tcp")
+		if mapType != tt.mapType || params.DstPort != tt.port {
+			t.Errorf("protocol %q, port %d: got map %d with port %d, want map %d", tt.protocol, tt.port, mapType, params.DstPort, tt.mapType)
+		}
 	}
 }

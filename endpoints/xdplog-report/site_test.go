@@ -960,12 +960,21 @@ func assertSelfContained(t *testing.T, name string, b []byte) {
 // both sides of the line — including the lookalike host, which a plain
 // "does it contain https://" check would wave through.
 func selfContainedError(s string) error {
-	for _, u := range absoluteURLRe.FindAllString(s, -1) {
-		if !strings.HasPrefix(u, siteURL) {
-			return fmt.Errorf("references %s; the site must stay self-contained", u)
+	for _, m := range absoluteURLRe.FindAllStringIndex(s, -1) {
+		u := s[m[0]:m[1]]
+		if strings.HasPrefix(u, siteURL) || isOutboundAnchor(s[:m[0]], u) {
+			continue
 		}
+		return fmt.Errorf("references %s; the site must stay self-contained", u)
 	}
 	return nil
+}
+
+// isOutboundAnchor reports whether u is one of the subtitle's allowed outbound
+// links, used as an <a href> (navigation, never fetched). Any other context,
+// such as a <script src> or <img src>, is still refused.
+func isOutboundAnchor(before, u string) bool {
+	return (u == projectURL || u == datasetURL) && strings.HasSuffix(before, `<a href="`)
 }
 
 // indexTotalFromJSON sums the published index contract. index.html's hero is
@@ -1076,6 +1085,11 @@ func TestAssertSelfContained(t *testing.T) {
 		{"third-party analytics", `<img src="http://tracker.example/pixel.gif">`, true},
 		{"lookalike host", `<link rel="canonical" href="https://stats.opennhp.org.evil.test/">`, true},
 		{"http downgrade", `<link rel="canonical" href="http://stats.opennhp.org/">`, true},
+		{"project link", `<a href="` + projectURL + `" rel="noopener">OpenNHP</a>`, false},
+		{"dataset link", `<a href="` + datasetURL + `" rel="noopener">nhp-dataset</a>`, false},
+		{"project URL as script", `<script src="` + projectURL + `"></script>`, true},
+		{"dataset URL as image", `<img src="` + datasetURL + `">`, true},
+		{"other GitHub repo link", `<a href="https://github.com/OpenNHP/other">x</a>`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := selfContainedError(tc.page)

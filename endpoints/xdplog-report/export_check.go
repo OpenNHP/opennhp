@@ -144,7 +144,7 @@ func runExportCheck(in, day, id string, own, removal *denySet, stdout io.Writer)
 		return err
 	}
 	var man exportManifest
-	if err := json.Unmarshal(raw, &man); err != nil {
+	if err = json.Unmarshal(raw, &man); err != nil {
 		return validationError("%s: not valid JSON", filepath.Base(manifestPath))
 	}
 	if man.Date != day {

@@ -108,7 +108,7 @@ func nhpTag(f string) (string, bool) {
 }
 
 // isBudgetLine reports whether a STAT line is the per-packet budget marker.
-// parseLine recognises it positionally (f[3]), so the marker token has to
+// parseLine recognizes it positionally (f[3]), so the marker token has to
 // survive sanitization as a single token in the same place.
 func isBudgetLine(tag string, f []string) bool {
 	return tag == "STAT" && len(f) > 3 && f[3] == "EVENT_LOG_BUDGET_EXHAUSTED"
@@ -328,16 +328,16 @@ func writeGzip(path string, lines []string) (int64, string, error) {
 		return 0, "", err
 	}
 	zw.Header.OS = 255
-	if _, err := io.WriteString(zw, buf.String()); err != nil {
+	if _, err = io.WriteString(zw, buf.String()); err != nil {
 		zw.Close()
 		fh.Close()
 		return 0, "", err
 	}
-	if err := zw.Close(); err != nil {
+	if err = zw.Close(); err != nil {
 		fh.Close()
 		return 0, "", err
 	}
-	if err := fh.Close(); err != nil {
+	if err = fh.Close(); err != nil {
 		return 0, "", err
 	}
 	raw, err := os.ReadFile(path)
@@ -385,7 +385,7 @@ func runExport(args []string, stdout io.Writer) error {
 	if *day == "" {
 		return fmt.Errorf("-day is required")
 	}
-	if _, err := time.Parse("2006-01-02", *day); err != nil {
+	if _, err = time.Parse("2006-01-02", *day); err != nil {
 		return fmt.Errorf("-day %q: %w", *day, err)
 	}
 	if *since != "" && *day < *since {
@@ -397,7 +397,7 @@ func runExport(args []string, stdout io.Writer) error {
 	if *out == "" {
 		return fmt.Errorf("-out is required")
 	}
-	if err := os.MkdirAll(*out, 0o700); err != nil {
+	if err = os.MkdirAll(*out, 0o700); err != nil {
 		return err
 	}
 
@@ -453,8 +453,16 @@ func runExport(args []string, stdout io.Writer) error {
 		Redactions:       redactionNotes(*id, counts),
 		GeneratedAtUTC:   time.Now().UTC().Format(time.RFC3339),
 	}
+	// raw is reused by both manifest marshals below; key, pemBytes and err
+	// are declared here so nothing in the signing block shadows the
+	// function's own err.
+	var (
+		raw      []byte
+		key      ed25519.PrivateKey
+		pemBytes []byte
+	)
 	if *signKeyPath != "" {
-		key, err := loadSignKey(*signKeyPath)
+		key, err = loadSignKey(*signKeyPath)
 		if err != nil {
 			cleanup()
 			return err
@@ -465,28 +473,31 @@ func runExport(args []string, stdout io.Writer) error {
 			File: filepath.Base(sigPath), Algorithm: "ed25519",
 			KeyID: hex.EncodeToString(idSum[:]),
 		}
-		raw, err := marshalManifest(man)
+		raw, err = marshalManifest(man)
 		if err != nil {
 			cleanup()
 			return err
 		}
-		if err := os.WriteFile(sigPath, ed25519.Sign(key, raw), 0o600); err != nil {
+		if err = os.WriteFile(sigPath, ed25519.Sign(key, raw), 0o600); err != nil {
 			cleanup()
 			return err
 		}
 		if *signPubOut != "" {
-			pemBytes, err := publicKeyPEM(key)
+			pemBytes, err = publicKeyPEM(key)
 			if err != nil {
 				cleanup()
 				return err
 			}
-			if err := os.WriteFile(*signPubOut, pemBytes, 0o644); err != nil {
+			// Owner-only, like every other file this subcommand writes: the
+			// public half is copied into the dataset repository by hand, so
+			// nothing on this host needs to read it as another user.
+			if err = os.WriteFile(*signPubOut, pemBytes, 0o600); err != nil {
 				cleanup()
 				return err
 			}
 		}
 	}
-	raw, err := marshalManifest(man)
+	raw, err = marshalManifest(man)
 	if err != nil {
 		cleanup()
 		return err

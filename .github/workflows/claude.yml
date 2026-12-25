@@ -99,6 +99,12 @@ jobs:
           # Safe here because tools are restricted to read-only gh pr subcommands
           # and the checkout is pinned to the base commit (never the PR head).
           allowed_non_write_users: '*'
+          # claude-code-action@v1 flipped allow_fork_prs to false (upstream PR #2114,
+          # commit 4a461cbb, 2026-11-23). Fork PRs are now skipped with a warning
+          # while the step still succeeds, so their review check goes green with no
+          # review. Same blast radius as allowed_non_write_users above: the checkout
+          # is pinned to the base commit and tools are limited to `gh pr`.
+          allow_fork_prs: "true"
           # Restrict tools to safe GitHub CLI operations for PR review
           claude_args: '--allowed-tools "Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr review:*),Bash(gh pr checks:*)"'
           prompt: |
@@ -202,6 +208,7 @@ jobs:
                 end
                 unless fresh_review_seen
                   warn "::notice::no same-head #{bot_logins.join("/")} review found for #{head_sha}; skipping stale review dismissal"
+                  puts "NO_FRESH_REVIEW"
                   exit
                 end
 
@@ -227,10 +234,17 @@ jobs:
             [ "${attempt}" -eq 3 ] || sleep $((attempt * 2))
           done
 
+          fresh_review_seen=true
+          if [ "${stale_review_ids}" = "NO_FRESH_REVIEW" ]; then
+            fresh_review_seen=false
+            stale_review_ids=""
+          fi
+
           if [ "${listing_failed}" = "true" ]; then
             stale_review_ids=""
           fi
 
+          echo "fresh_review_seen=${fresh_review_seen}" >> "${GITHUB_OUTPUT}"
           echo "listing_failed=${listing_failed}" >> "${GITHUB_OUTPUT}"
           if [ -n "${stale_review_ids}" ]; then
             {
@@ -245,7 +259,7 @@ jobs:
       - name: Generate stale-review dismissal app token
         if: steps.find_stale_reviews.outputs.stale_review_ids != ''
         id: review_app_token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         with:
           # Reuse the existing release-please app only when stale bot review
           # states actually need dismissal.
@@ -317,10 +331,10 @@ jobs:
 
           echo "dismissal_failed=${dismissal_failed}" >> "${GITHUB_OUTPUT}"
 
-      - name: Fail if stale bot reviews could not be checked or dismissed
+      - name: Fail if the review is missing or stale bot reviews could not be checked or dismissed
         # Fail closed: a red review check is preferable to a green check that
         # hides stale blockers or unclear partial-dismissal state.
-        if: always() && (steps.find_stale_reviews.outputs.listing_failed == 'true' || steps.dismiss_stale_reviews.outputs.dismissal_failed == 'true')
+        if: always() && (steps.find_stale_reviews.outputs.listing_failed == 'true' || steps.dismiss_stale_reviews.outputs.dismissal_failed == 'true' || steps.find_stale_reviews.outputs.fresh_review_seen == 'false')
         run: |
-          echo "::error::stale bot review state may remain blocked; check dismissal step warnings"
+          echo "::error::no github-actions[bot] review on this head, or stale bot review state may remain blocked; check the step warnings above"
           exit 1

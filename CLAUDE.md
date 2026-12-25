@@ -647,6 +647,12 @@ is what a tab and a search result show, `siteTitle` ("Invisible Server, Visible
 Attacks") is the heading and `og:title`. `og:image` points at `/og.png` in the
 web root, which has to exist there for social previews to render anything.
 
+The homepage subtitle also links out to `projectURL` (https://opennhp.org) and
+`datasetURL` (https://github.com/OpenNHP/nhp-dataset, where the raw logs are
+archived for research). These are the only other absolute URLs the test
+accepts, and only as an `<a href>`: navigation, never fetched. The same URL
+anywhere else (a `<script src>`, an `<img>`) still fails.
+
 **Publishing floor.** `xdplog-report site` publishes nothing before `-since`
 (default `2026-10-16`, `defaultSiteSince` in `site.go`): those days get no
 detail page, no index row, and no share of the total. The XDP filter was
@@ -795,10 +801,16 @@ re-analyzes the days already published instead of leaving the region total
 at whatever the days after the install saw. The reverse is deliberately not a
 trigger: a day whose raw log has aged out can never get its attribution back,
 so taking a database away must not wipe what a published day already has.
-`deploy/scripts/xdpstats-collect.sh` passes
-`-geo-mmdb /home/ec2-user/GeoLite2-City_20251226/GeoLite2-City.mmdb` when that
-file is readable (MaxMind's license means it is uploaded by hand, not shipped
-by the deploy) and says so in the collect log either way.
+`deploy/scripts/xdpstats-collect.sh` passes `-geo-mmdb <path>` when a database
+is readable (the `deploy-xdpstats` job downloads and installs it from the
+private S3 bucket `s3://$TF_STATE_BUCKET/demo/GeoLite2-City_<builddate>.tar.gz`;
+MaxMind's license means it is never committed to the repository and never
+included in a build artifact) and says so in the collect log either way. The path is
+`XDPSTATS_GEO_MMDB` when set, otherwise the newest readable
+`/home/ec2-user/GeoLite2-City_*/GeoLite2-City.mmdb`, so unpacking a newer
+build into its own dated directory keeps working. A `-force` rebuild without
+a database (every deploy runs one) keeps each day's existing regions in its
+facts file instead of erasing them.
 
 **Data flow**
 

@@ -369,7 +369,7 @@ frame
  │
  ├─ any of the five whitelists admits it?
  │    ├─ spp          (src + dst + port + protocol)
- │    ├─ sdwhitelist  (src + dst, for an "any"-protocol resource)
+ │    ├─ sdwhitelist  (src + dst, for a resource with no protocol and no port)
  │    ├─ src_port     (src + port)
  │    ├─ port_list    (src + a wildcard port range)
  │    └─ protocol_port(port + protocol)

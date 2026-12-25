@@ -560,6 +560,7 @@ func (ppd *PacketParserData) validatePeer() (err error) {
 	// ac does not validate nor store agent public key. Related msgtype: NHP_ACC.
 	var peer Peer
 	var toValidate bool
+	var registered bool // the sender's key is in the peer pool or was accepted by the fallback
 	var peerDeviceType int
 
 	ppd.device.optionMutex.Lock()
@@ -646,6 +647,7 @@ func (ppd *PacketParserData) validatePeer() (err error) {
 		ppd.ConnData.UpdateRecvAddress(ppd.LocalInitTime, ppd.ConnData.RemoteAddr)
 		peer.UpdateRecv(ppd.LocalInitTime)
 	validPeerFound:
+		registered = true
 	}
 
 	ppd.RemotePubKey = peerPk
@@ -695,9 +697,25 @@ func (ppd *PacketParserData) validatePeer() (err error) {
 	if cookieReply {
 		lastSendTime = max(lastSendTime, atomic.LoadInt64(&ppd.ConnData.LastRemoteCookieSendTime))
 	}
-	// Keep the peer watermark: a new connection must not reset replay protection.
+	if registered && ppd.device.predatesStart(peerDeviceType, remoteSendTime) {
+		// Not counted as a threat: a slow agent clock looks the same.
+		log.Warning("dropped %s from %s sent %v before this server started; if it is not a replay, check the agent's clock",
+			HeaderTypeToString(ppd.HeaderType), ppd.ConnData.RemoteAddr.String(), time.Duration(ppd.device.startTime-remoteSendTime))
+		ppd.device.notifyPacketDropped("stale")
+		return ErrStalePacketReceived
+	}
+	if registered && ppd.device.tooFarAhead(peerDeviceType, remoteSendTime, ppd.LocalInitTime) {
+		// Checked before the watermark is updated: recording this send time
+		// would refuse the agent's later packets as replays.
+		log.Warning("dropped %s from %s sent %v ahead of local time (limit %d seconds); check the agent's clock",
+			HeaderTypeToString(ppd.HeaderType), ppd.ConnData.RemoteAddr.String(), time.Duration(remoteSendTime-ppd.LocalInitTime), AgentRecvFutureSkewSeconds)
+		ppd.device.notifyPacketDropped("stale")
+		return ErrStalePacketReceived
+	}
+	// Keep the watermark per key: neither a new connection nor a new peer
+	// object may reset replay protection.
 	if shouldCheckRecvAttack(ppd.device.deviceType, peerDeviceType, ppd.HeaderType) {
-		if (peer != nil && peer.IsRemoteReplayOtherwiseUpdate(remoteSendTime)) || remoteSendTime < lastSendTime || ((proofReknock || cookieReply) && remoteSendTime == lastSendTime) {
+		if (registered && ppd.device.replayWatermarks.isReplayOtherwiseUpdate(peerPk, remoteSendTime, ppd.LocalInitTime)) || remoteSendTime < lastSendTime || ((proofReknock || cookieReply) && remoteSendTime == lastSendTime) {
 			log.Critical("received replay packet from %s, drop packet", ppd.ConnData.RemoteAddr.String())
 			threat := atomic.AddInt32(&ppd.ConnData.RecvThreatCount, 1)
 			if threat > ThreatCountBeforeBlock && !ppd.ConnData.IsClosed() {

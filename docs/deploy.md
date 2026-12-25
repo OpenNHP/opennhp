@@ -429,6 +429,22 @@ retry exchange. The server permits 20
 re-knocks per second from one IP, with a burst of 40. Account for clients
 that share an egress IP before the upgrade.
 
+### Agent clocks
+
+The server refuses agent packets dated more than 10 minutes behind or ahead of
+its own clock. An agent whose clock ran ahead and was then corrected is refused
+until the server's clock passes the last send time it accepted from that agent,
+which takes at most 10 minutes. Reloading `agent.toml` does not shorten this.
+
+The server also refuses agent packets sent before it started, because after a restart
+it can no longer tell them from replays. An agent whose clock runs behind the
+server's is therefore refused until its clock passes the server's start time: a
+clock 30 seconds slow means 30 seconds of refused knocks after each restart.
+
+Drops for a packet dated too far ahead or before the start are logged with the
+time difference, count under the `stale` metric stage, and never block the
+agent's address. Keep agent and server clocks synchronized.
+
 ### AOP clock tolerance
 
 AOP requests now default to a 120-second maximum age, down from 600 seconds.

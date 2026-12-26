@@ -690,9 +690,9 @@ func (ppd *PacketParserData) validatePeer() (err error) {
 	remoteSendTime := int64(binary.BigEndian.Uint64(tsBytes[:]))
 
 	// Only nhp-server shares one socket between senders it must keep apart.
-	speaksForConn := ppd.device.deviceType != NHP_SERVER || ppd.ConnData.packetSpeaksForConn(toValidate, peerPk)
+	packetNeedsTrack := ppd.device.deviceType != NHP_SERVER || ppd.ConnData.shouldTrackPeerPacket(peer != nil, peerPk)
 	sendTimeWatermark := &ppd.ConnData.LastRemoteSendTime
-	if !speaksForConn {
+	if !packetNeedsTrack {
 		sendTimeWatermark = &ppd.ConnData.lastForeignSendTime
 	}
 
@@ -706,7 +706,7 @@ func (ppd *PacketParserData) validatePeer() (err error) {
 	if shouldCheckRecvAttack(ppd.device.deviceType, peerDeviceType, ppd.HeaderType) {
 		if (peer != nil && peer.IsRemoteReplayOtherwiseUpdate(remoteSendTime)) || remoteSendTime < lastSendTime || ((proofReknock || cookieReply) && remoteSendTime == lastSendTime) {
 			log.Critical("received replay packet from %s, drop packet", ppd.ConnData.RemoteAddr.String())
-			if speaksForConn {
+			if packetNeedsTrack {
 				ppd.ConnData.recordThreat()
 			}
 
@@ -719,7 +719,7 @@ func (ppd *PacketParserData) validatePeer() (err error) {
 		if remoteSendTime < lastSendTime+MinimalRecvIntervalMs*int64(time.Millisecond) {
 			// flood packet, drop
 			log.Critical("received flood packet from %s, drop packet", ppd.ConnData.RemoteAddr.String())
-			if speaksForConn {
+			if packetNeedsTrack {
 				ppd.ConnData.recordThreat()
 			}
 			err = ErrFloodPacketReceived
@@ -813,7 +813,7 @@ func (ppd *PacketParserData) validatePeer() (err error) {
 		// artifact. AOP (server→AC) is exempt (#1464) so a benign
 		// skew/boot-clock false-reject is a recoverable drop, not a
 		// connection block — see shouldEscalateStale.
-		if speaksForConn && shouldEscalateStale(ppd.device.deviceType, peerDeviceType, ppd.HeaderType) {
+		if packetNeedsTrack && shouldEscalateStale(ppd.device.deviceType, peerDeviceType, ppd.HeaderType) {
 			ppd.ConnData.recordThreat()
 		}
 		err = ErrStalePacketReceived
@@ -840,7 +840,7 @@ func (ppd *PacketParserData) validatePeer() (err error) {
 		atomic.StoreInt64(&ppd.ConnData.LastRemoteCookieSendTime, remoteSendTime)
 	} else if !(ppd.device.deviceType == NHP_SERVER && ppd.HeaderType == NHP_ART) {
 		atomic.StoreInt64(sendTimeWatermark, remoteSendTime)
-		if speaksForConn {
+		if packetNeedsTrack {
 			atomic.StoreInt32(&ppd.ConnData.RecvThreatCount, 0)
 			if ppd.device.deviceType == NHP_SERVER && toValidate &&
 				(peerDeviceType == NHP_AC || peerDeviceType == NHP_DB || peerDeviceType == NHP_RELAY) {

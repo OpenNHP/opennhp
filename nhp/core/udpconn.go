@@ -13,12 +13,10 @@ type ConnectionData struct {
 	// atomic data, keep 64bit(8-bytes) alignment for 32-bit system compatibility
 	InitTime                 int64 // local connection setup time. immutable after created
 	LastRemoteSendTime       int64
+	lastForeignSendTime      int64 // an alternative version of LastRemoteSendTime for packets that do not need to be tracked
 	LastRemoteCookieSendTime int64
-	// lastForeignSendTime is LastRemoteSendTime for packets that do not
-	// speak for this connection's peer; see packetSpeaksForConn.
-	lastForeignSendTime int64
-	LastLocalSendTime   int64
-	LastLocalRecvTime   int64
+	LastLocalSendTime        int64
+	LastLocalRecvTime        int64
 
 	sync.Mutex
 	sync.WaitGroup
@@ -68,7 +66,7 @@ type ConnectionData struct {
 	infraPeerKey atomic.Pointer[string]
 }
 
-// packetSpeaksForConn reports whether a packet may change what this connection
+// shouldTrackPeerPacket reports whether a packet may change what this connection
 // remembers about its peer: the replay watermark and the threat count.
 //
 // A connection is found by source address alone, and a UDP source can be
@@ -77,7 +75,7 @@ type ConnectionData struct {
 // rejected as replays, or its address blocked.
 //
 // authenticated is whether the sender's key was found in the peer pool.
-func (c *ConnectionData) packetSpeaksForConn(authenticated bool, peerPk []byte) bool {
+func (c *ConnectionData) shouldTrackPeerPacket(authenticated bool, peerPk []byte) bool {
 	if !authenticated {
 		return false
 	}

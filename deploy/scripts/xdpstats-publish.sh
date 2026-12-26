@@ -24,11 +24,23 @@
 #   --re-export-all    redo every published day
 #   --stage-only       sanitize into the staging directory and stop: no commit,
 #                      no push. This is the first-day human review, and it is
-#                      the one mode that runs even when publishing is off.
+#                      the one mode that runs even when publishing is off. It
+#                      prints the manifest and the record count, never the
+#                      sanitized lines: those carry full third-party source
+#                      addresses and must not end up in a CI transcript. The
+#                      staged day is left on disk for review on the host.
+#   --staged-day       print the day the last --stage-only run staged, after
+#                      re-validating it against the current deny lists; fail
+#                      when nothing is staged. The deploy enables the timer
+#                      only when this succeeds, so enabling is a separate run
+#                      from the one that staged the day for review.
 #
 # Publishing is off unless /etc/nhp-xdpstats-dataset sets
 # XDPSTATS_DATASET_PUBLISH=1 (installed by deploy-xdpstats only when the
-# workflow's dataset_publish input is "yes").
+# workflow's dataset_publish input is "yes"). The timer is a second switch
+# (the workflow's dataset_publish_enable input): staging a day never enables
+# it, because a Persistent=true timer that has never run fires immediately
+# and would publish the whole raw cache seconds after the review output.
 
 set -euo pipefail
 
@@ -59,12 +71,14 @@ TODAY="$(date -u +%Y-%m-%d)"
 MODE="daily"
 REEXPORT_DAY=""
 STAGE_ONLY=0
+PRINT_STAGED=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --backfill)      MODE="backfill" ;;
     --re-export-all) MODE="re-export-all" ;;
     --stage-only)    STAGE_ONLY=1 ;;
-    -h|--help)       sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --staged-day)    PRINT_STAGED=1 ;;
+    -h|--help)       sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     --re-export)
       MODE="re-export"
       REEXPORT_DAY="${2:-}"
@@ -93,6 +107,48 @@ fail() {
 mkdir -p "$STAGE_DIR"
 chmod 0700 "$STAGE_DIR"
 touch "$LOG_FILE"
+
+# The day the last --stage-only run staged, and nothing else. This is the
+# gate the deploy's enable step asks: it must succeed on the strength of a
+# *previous* run's staging, so it deliberately stages nothing itself and
+# needs neither the clone nor the publish switch.
+STAGED_MARKER="$STAGE_DIR/staged-day"
+if [ "$PRINT_STAGED" -eq 1 ]; then
+  if [ ! -r "$STAGED_MARKER" ]; then
+    echo "xdpstats-publish: no day is staged for review on this host; run --stage-only first" >&2
+    exit 1
+  fi
+  staged_day="$(cat "$STAGED_MARKER")"
+  case "$staged_day" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
+    *) echo "xdpstats-publish: the staged-day marker does not hold a date; run --stage-only again" >&2; exit 1 ;;
+  esac
+  staged_data="$STAGE_DIR/$staged_day/$staged_day.jsonl.gz"
+  if [ ! -r "$staged_data" ] || [ ! -r "$STAGE_DIR/$staged_day/$staged_day.manifest.json" ]; then
+    echo "xdpstats-publish: the staged files for $staged_day are gone; run --stage-only again" >&2
+    exit 1
+  fi
+  if [ ! -x "$REPORT_BIN" ]; then
+    fail "xdplog-report binary missing at $REPORT_BIN"
+  fi
+  if [ ! -r "$DENY_FILE" ]; then
+    fail "deny list missing or unreadable: $DENY_FILE"
+  fi
+  # Re-validated against the deny and removal lists as they are now: a list
+  # that changed since staging must stop the enable, not be discovered by
+  # tomorrow's run. Same path as removals_file() below, which is not defined
+  # yet at this point.
+  staged_check=(export -check -in "$staged_data" -day "$staged_day" -own "$DENY_FILE" -id "$COMPONENT")
+  staged_removals="${XDPSTATS_DATASET_REMOVALS:-$WORK_DIR/removals.txt}"
+  if [ -r "$staged_removals" ]; then
+    staged_check+=(-removals "$staged_removals")
+  fi
+  if ! "$REPORT_BIN" "${staged_check[@]}" >>"$LOG_FILE" 2>&1; then
+    fail "the staged day $staged_day no longer validates against the current lists; run --stage-only again"
+  fi
+  printf '%s\n' "$staged_day"
+  exit 0
+fi
 
 # The publish switch. --stage-only is exempt: it is how a maintainer reviews
 # the first sanitized day before turning publishing on, so it must work with
@@ -295,11 +351,17 @@ publish_day() {
   log "info" "staged $day: $out"
 
   if [ "$STAGE_ONLY" -eq 1 ]; then
+    # No sanitized line is printed: each one carries a full third-party
+    # source address, and this output goes into a CI transcript. The
+    # manifest and the export's own counts are what a reviewer needs here;
+    # the lines are reviewed on the host, where the staged day is left.
+    printf '%s\n' "$day" >"$STAGED_MARKER"
+    chmod 0600 "$STAGED_MARKER"
+    echo "--- $day export: $out"
     echo "--- $day manifest ---"
     cat "$stage/$day.manifest.json"
-    echo "--- $day first 20 sanitized lines ---"
-    { gzip -dc "$stage/$day.jsonl.gz" || true; } | head -20
-    echo "--- staged in $stage ---"
+    echo "--- staged in $stage (kept for review; no lines printed) ---"
+    echo "review on the host: gzip -dc $stage/$day.jsonl.gz | head -50"
     return 0
   fi
 
@@ -459,6 +521,11 @@ if [ "$STAGE_ONLY" -eq 0 ]; then
   fi
 fi
 
-rm -rf "${STAGE_DIR:?}"/* 2>/dev/null || true
+# A stage-only run leaves its day (and the staged-day marker) in place for
+# the human review and for the enable gate; every other mode wipes the
+# staging directory, which also retires the marker.
+if [ "$STAGE_ONLY" -eq 0 ]; then
+  rm -rf "${STAGE_DIR:?}"/* 2>/dev/null || true
+fi
 rm -f "$FAILED_MARKER"
 log "info" "complete: mode=$MODE days=$(printf '%s' "$DAYS" | tr '\n' ' ')"

@@ -991,6 +991,17 @@ standard library only) applies:
   own address;
 - a line whose `SRC` is one of **our own** addresses is dropped whole and
   counted; same for an address on the **removals** list;
+- **every `[NHP-PASS]` event is dropped whole**, decided on the tag alone
+  before any other field is read, so no PASS reason can be added back by a
+  future build. The filter writes a PASS line for every knock-shaped datagram
+  on the knock port (`REASON=NHP_DEFAULT`, `NHP_RELAY` for a relayed one),
+  which includes the knocks of people who legitimately use the demo: they are
+  third parties, so neither deny list can tell them from anybody else, and
+  publishing their addresses and the times they knocked as attack telemetry —
+  in a repository whose git history keeps them after a removal — is not
+  something the dataset may do. `[NHP-STAT]` PASS aggregates carry counts only
+  and are still exported. This is `sanitization v2`; a day published by an
+  earlier build is redone with `--re-export <day>`;
 - a budget line keeps only `EVENT_LOG_BUDGET_EXHAUSTED BYTES=<n>` — the free
   text after it is not something the exporter has read;
 - a line with an unknown tag, an unknown key or a malformed value is counted,
@@ -1001,9 +1012,9 @@ standard library only) applies:
 
 Then an **independent** second pass (`validateExported`) re-reads the file on
 disk with only the deny lists in hand: every line must parse, carry the
-constant component id, hold no `DST`, hold only whitelisted keys with
-well-formed values, hold no own or removed address in any position, and match
-no `host:` / `re:` / address text rule. Any violation deletes the output,
+constant component id, hold no `DST`, hold no PASS event, hold only
+whitelisted keys with well-formed values, hold no own or removed address in
+any position, and match no `host:` / `re:` / address text rule. Any violation deletes the output,
 exits **3** and prints only the line number and the rule name — never the
 content. An empty deny list is refused outright.
 
@@ -1033,14 +1044,28 @@ removal**: git history keeps the old blob, exactly as `nhp-dataset`'s
 `PRIVACY.md` says, and a thorough purge is a maintainer's manual
 `git filter-repo`.
 
-**Off by default.** `XDPSTATS_DATASET_PUBLISH` in `/etc/nhp-xdpstats-dataset`
-gates the run, and `deploy-xdpstats` only writes `1` — and only enables the
-timer — when the workflow's `dataset_publish` input is `yes`. With `no` the
-timer is explicitly disabled, so turning the input back off stops publishing.
-`--stage-only` is the one mode that runs with publishing off: it sanitizes the
-most recent finished day, prints the manifest and the first 20 sanitized lines
-and commits nothing, which is how the first day is reviewed by a human before
-the switch is thrown.
+**Off by default, and enabling is a second switch.** `XDPSTATS_DATASET_PUBLISH`
+in `/etc/nhp-xdpstats-dataset` gates the run, and `deploy-xdpstats` writes `1`
+only when the workflow's `dataset_publish` input is `yes`; the timer is
+enabled only when `dataset_publish_enable` is `yes` as well. With either at
+`no` the timer is explicitly disabled, so turning an input back off stops
+publishing. `--stage-only` is the one mode that runs with publishing off: it
+sanitizes the most recent finished day, prints the manifest and the record
+count and commits nothing.
+
+**Staging a day never enables the timer.** The timer is `Persistent=true`, so
+on a host where it has never run it fires the moment it is enabled and
+publishes every completed day still in the raw cache (up to 90) — not only the
+day that was reviewed. So a deploy with `dataset_publish=yes` and
+`dataset_publish_enable=no` stages the most recent finished day into
+`~/xdpstats/export/<day>/`, prints **no sanitized line** (each carries a full
+third-party source address, and a workflow log is not a review channel) and
+leaves the timer disabled; a later deploy with `dataset_publish_enable=yes`
+refuses unless `xdpstats-publish.sh --staged-day` succeeds, which it does only
+when a previous run staged a day on this host and that file still validates
+against the current deny and removal lists. A normal publish run wipes
+`export/`, which retires the staged day — so the gate is real and an operator
+who has not looked at a staged day cannot enable the timer by accident.
 
 **Credentials.** A dedicated ed25519 deploy key
 (`nhp_dataset_deploy_private_key/_public_key` in `opennhp/demo`), write access

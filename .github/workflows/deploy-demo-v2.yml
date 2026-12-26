@@ -37,7 +37,15 @@ on:
           - 'yes'
         default: 'no'
       dataset_publish:
-        description: 'Publish sanitized nhp-server XDP logs (full source IPs) to OpenNHP/nhp-dataset; no = install only, timer disabled'
+        description: 'Install the nhp-dataset publisher and stage a day for review; no = install only, timer disabled'
+        required: false
+        type: choice
+        options:
+          - 'no'
+          - 'yes'
+        default: 'no'
+      dataset_publish_enable:
+        description: 'Enable the nhp-dataset publisher timer (needs dataset_publish=yes and a day staged by an earlier run); keep it no until the staged day has been reviewed'
         required: false
         type: choice
         options:
@@ -4309,6 +4317,7 @@ jobs:
         env:
           RELAY_IP: ${{ needs.configure.outputs.relay_public_ip }}
           DATASET_PUBLISH: ${{ github.event.inputs.dataset_publish }}
+          DATASET_PUBLISH_ENABLE: ${{ github.event.inputs.dataset_publish_enable }}
         run: |
           set -euo pipefail
           SSH_OPTS="-i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o BatchMode=yes"
@@ -4382,6 +4391,9 @@ jobs:
             # an operator turning the input back off.
             ssh $SSH_OPTS $TARGET "sudo systemctl disable --now xdpstats-publish.timer || true"
             echo "dataset publishing is off; the timer is disabled."
+            if [ "$DATASET_PUBLISH_ENABLE" = "yes" ]; then
+              echo "note: dataset_publish_enable=yes has no effect while dataset_publish=no."
+            fi
             exit 0
           fi
 
@@ -4394,13 +4406,34 @@ jobs:
              export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/nhp_dataset_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts_dataset -o BatchMode=yes"; \
              git ls-remote git@github.com:OpenNHP/nhp-dataset.git HEAD >/dev/null'
 
-          # Gate 2: sanitize the most recent finished day and print what would
-          # be published, so the first day is reviewed by a human before the
-          # timer starts pushing.
-          ssh $SSH_OPTS $TARGET "$REMOTE_DIR/xdpstats-publish.sh --stage-only"
+          if [ "$DATASET_PUBLISH_ENABLE" != "yes" ]; then
+            # Gate 2: sanitize the most recent finished day and print its manifest
+            # and counts (never the sanitized lines: those carry full third-party
+            # source addresses, and this is a CI transcript). The staged day is
+            # left in ~/xdpstats/export/<day>/ on the relay for a human to read.
+            #
+            # The timer is deliberately NOT enabled here. It is Persistent=true,
+            # so on a host where it has never run it fires the moment it is
+            # enabled and publishes every completed day still in the raw cache
+            # (up to 90), not just the day that was staged. Enabling is a
+            # separate run, after the review.
+            ssh $SSH_OPTS $TARGET "$REMOTE_DIR/xdpstats-publish.sh --stage-only"
+            ssh $SSH_OPTS $TARGET "sudo systemctl disable --now xdpstats-publish.timer || true"
+            echo "a day is staged for review on the relay; the publisher timer is disabled."
+            echo "review $REMOTE_DIR/export/<day>/ on the relay, then re-run this workflow with dataset_publish_enable=yes."
+            exit 0
+          fi
+
+          # Gate 3: enabling refuses unless a *previous* run staged a day on this
+          # host and that file still validates against the current deny and
+          # removal lists. A replaced relay, a wiped staging directory or a list
+          # that changed since staging all fail here, with nothing enabled.
+          STAGED_DAY="$(ssh $SSH_OPTS $TARGET "$REMOTE_DIR/xdpstats-publish.sh --staged-day")"
+          echo "enabling the publisher timer; the day staged for review was $STAGED_DAY"
 
           ssh $SSH_OPTS $TARGET "sudo systemctl enable --now xdpstats-publish.timer && \
                                  systemctl list-timers xdpstats-publish.timer --no-pager"
+          echo "note: the timer is Persistent=true, so its first run fires immediately and publishes every completed day still in the raw cache, not only $STAGED_DAY."
 
       - name: Install the GeoLite2-City database from S3
         id: geoip_install

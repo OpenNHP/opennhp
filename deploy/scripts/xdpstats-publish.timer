@@ -2,7 +2,10 @@
 # has pulled the finished day into the raw cache. Persistent=true so a missed
 # window (a reboot, a stopped timer) is caught up rather than skipped: a day
 # that is never published is a day that is lost when the 90-day raw cache
-# prunes it.
+# prunes it. The same property means the first activation on a host where the
+# timer has never run fires immediately and publishes every completed day in
+# the cache, which is why enabling it is a separate, explicit step from
+# staging a day for review (deploy-xdpstats, dataset_publish_enable).
 
 [Unit]
 Description=Publish nhp-server XDP logs to OpenNHP/nhp-dataset (daily)

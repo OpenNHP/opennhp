@@ -12,7 +12,9 @@
 #     publish.failed marker;
 #   * a removal request removes the address from an already-published day;
 #   * --backfill covers every completed day in the cache;
-#   * a PASS event never reaches a published file.
+#   * a PASS event never reaches a published file;
+#   * --stage-only prints no sanitized line, keeps the staged day, and
+#     --staged-day answers only while one is staged.
 #
 # Usage: deploy/scripts/test_xdpstats_publish.sh   (from the repo root)
 
@@ -183,6 +185,30 @@ for d in "$D1" "$D2" "$D3"; do
   published | grep -q "data/opennhp/${d:0:4}/${d:5:2}/$d.jsonl.gz" || fail "backfill lost $d"
 done
 pass "backfill republished every completed day"
+
+echo "== --staged-day refuses before anything is staged =="
+if run_publish --staged-day >/dev/null 2>&1; then
+  fail "--staged-day succeeded with nothing staged"
+fi
+pass "--staged-day fails when no day has been staged"
+
+echo "== --stage-only prints no sanitized line and keeps the staged day =="
+STAGE_OUT="$(run_publish --stage-only)"
+if printf '%s' "$STAGE_OUT" | grep -qE 'SRC=|NHP-DROP|NHP-PASS'; then
+  fail "--stage-only printed sanitized lines (they carry third-party source addresses)"
+fi
+printf '%s' "$STAGE_OUT" | grep -q "manifest" || fail "--stage-only did not print the manifest"
+STAGED="$(run_publish --staged-day)"
+[ "$STAGED" = "$D3" ] || fail "--staged-day printed '$STAGED', want $D3"
+[ -r "$T/export/$D3/$D3.jsonl.gz" ] || fail "the staged day was not kept for review"
+pass "stage-only printed only the manifest and counts, and the staged day is kept"
+
+echo "== a publish run retires the staged day =="
+run_publish
+if run_publish --staged-day >/dev/null 2>&1; then
+  fail "--staged-day succeeded after the staging directory was wiped"
+fi
+pass "--staged-day fails again once a publish run has wiped the staging directory"
 
 echo
 echo "all xdpstats-publish tests passed"

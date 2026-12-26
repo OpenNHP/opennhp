@@ -12,8 +12,10 @@
 #
 # Publishing is off unless /etc/nhp-xdpstats-dataset sets
 # XDPSTATS_DATASET_PUBLISH=1; the script exits 0 without touching anything
-# otherwise, and deploy-xdpstats only enables the timer when the workflow's
-# dataset_publish input is "yes".
+# otherwise. The timer is a second switch: deploy-xdpstats enables it only
+# when the workflow's dataset_publish_enable input is "yes", which in turn
+# requires a day staged for review by an earlier run. A run that only stages
+# a day leaves the timer disabled.
 #
 # OnFailure is deliberately unset: there is no alerting channel in the demo
 # stack yet. A failed run shows up as a failed unit, a line in

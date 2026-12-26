@@ -21,7 +21,8 @@ import (
 //
 // The checks, in order of how much they would have cost us:
 //
-//  1. every line parses and its component id is the constant;
+//  1. every line parses, its component id is the constant and it is not a
+//     PASS event (none is ever exported);
 //  2. every token is a known key of that tag with a well-formed value, and no
 //     DST token survived;
 //  3. no address token falls in the own or removal set;
@@ -64,6 +65,12 @@ func validateLine(line, id string, own, removal *denySet) (string, bool) {
 	tag, ok := nhpTag(f[2])
 	if !ok {
 		return "unknown-tag", false
+	}
+	// A PASS event in a file that is about to be committed means the file
+	// did not come from this exporter's current rules (an older build, a
+	// hand edit), so it is refused rather than published.
+	if tag == "PASS" {
+		return "pass-event", false
 	}
 	if _, err := parseLine(line); err != nil {
 		return "unparseable", false

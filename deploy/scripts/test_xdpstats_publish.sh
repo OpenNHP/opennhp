@@ -11,7 +11,8 @@
 #   * a day whose log the exporter refuses publishes nothing and leaves the
 #     publish.failed marker;
 #   * a removal request removes the address from an already-published day;
-#   * --backfill covers every completed day in the cache.
+#   * --backfill covers every completed day in the cache;
+#   * a PASS event never reaches a published file.
 #
 # Usage: deploy/scripts/test_xdpstats_publish.sh   (from the repo root)
 
@@ -81,6 +82,9 @@ write_day() {
     echo "00:00:02 server.opennhp.org [NHP-DROP] REASON=UDP_OTHER SRC=192.0.2.55 DST=203.0.113.10 LEN=40 PROTO=UDP SPT=53 DPT=53 RELAY=0"
     echo "00:00:03 server.opennhp.org [NHP-DROP] REASON=TCP_OTHER SRC=203.0.113.10 DST=203.0.113.10 LEN=40 PROTO=TCP SPT=1 DPT=2 RELAY=0"
     echo "00:01:00 server.opennhp.org [NHP-STAT] VERDICT=DROP REASON=TCP_SYN_SCAN WINDOW=60s PKTS=120 LOGGED=12 TOTAL=1000"
+    # A knock from somebody who legitimately uses the demo: allowed traffic,
+    # and never something the dataset may publish.
+    echo "00:02:00 server.opennhp.org [NHP-PASS] REASON=NHP_DEFAULT SRC=192.0.2.99 DST=203.0.113.10 LEN=128 PROTO=UDP SPT=62201 DPT=62206 RELAY=0"
     if [ -n "$extra" ]; then echo "$extra"; fi
   } | gzip -c >"$RAW/nhp_server_xdp-$day.log.gz"
 }
@@ -147,6 +151,12 @@ if printf '%s' "$BODY" | grep -qE "203\.0\.113\.10|opennhp\.org|DST="; then
   fail "own address, hostname or DST survived into the published file"
 fi
 pass "source addresses kept verbatim, own identifiers gone"
+
+echo "== a PASS event is never published =="
+if printf '%s' "$BODY" | grep -qE 'NHP-PASS|SRC=192\.0\.2\.99'; then
+  fail "a PASS event (or its source address) reached the published file"
+fi
+pass "PASS events are dropped from the published day"
 
 echo "== a removal request removes an address from a published day =="
 git clone -q "$T/remote.git" "$T/removal"

@@ -93,6 +93,7 @@ func setup(t *testing.T) (dir string) {
 var realLines = []string{
 	"00:00:01 server.opennhp.org [NHP-DROP] REASON=TCP_SYN_SCAN SRC=198.51.100.77 DST=203.0.113.10 LEN=60 PROTO=TCP SPT=44001 DPT=443 RELAY=0",
 	"00:00:02 server.opennhp.org [NHP-PASS] REASON=NHP_DEFAULT SRC=2001:db8::1 DST=2001:db8::2 LEN=128 PROTO=UDP SPT=62201 DPT=62206 RELAY=1",
+	"00:00:05 server.opennhp.org [NHP-DROP] REASON=UDP_SHORT SRC=2001:db8::1 DST=2001:db8::2 LEN=28 PROTO=UDP SPT=62201 DPT=62206 RELAY=0",
 	"00:00:03 server.opennhp.org [NHP-DROP] REASON=UDP_OTHER SRC=2001:0db8:0000:0000:0000:0000:0000:0002 DST=203.0.113.10 LEN=40 PROTO=UDP SPT=53 DPT=53 RELAY=0",
 	"00:00:04 server.opennhp.org [NHP-DROP] REASON=TCP_OTHER SRC=::ffff:192.0.2.55 DST=203.0.113.10 LEN=40 PROTO=TCP SPT=1 DPT=2 RELAY=0",
 	"00:01:00 server.opennhp.org [NHP-STAT] VERDICT=DROP REASON=TCP_SYN_SCAN WINDOW=60s PKTS=120 LOGGED=12 TOTAL=1000",
@@ -113,6 +114,9 @@ func TestExportSanitizesRealLines(t *testing.T) {
 	}
 	if strings.Contains(body, "DST=") {
 		t.Fatal("DST token survived sanitization")
+	}
+	if strings.Contains(body, "[NHP-PASS]") {
+		t.Fatal("a PASS event survived sanitization")
 	}
 	for _, want := range []string{
 		"SRC=198.51.100.77", // IPv4 verbatim
@@ -252,5 +256,84 @@ func TestExportCheckRejectsLeakedOutput(t *testing.T) {
 	}, &bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), "line 2 violates rule") {
 		t.Fatalf("instance id should be refused, got %v", err)
+	}
+}
+
+// TestExportNeverPublishesPassEvents pins the rule that a PASS line never
+// reaches the published file, whatever its reason and whatever it carries.
+// A knock-shaped datagram on the knock port is logged as
+// [NHP-PASS] REASON=NHP_DEFAULT, and that includes the knocks of people who
+// legitimately use the demo: they are third parties, so the own-address and
+// removal lists cannot catch them, and the export would otherwise publish
+// their addresses and the times they knocked as attack telemetry.
+func TestExportNeverPublishesPassEvents(t *testing.T) {
+	dir := setup(t)
+	lines := []string{
+		"00:00:01 server.opennhp.org [NHP-PASS] REASON=NHP_DEFAULT SRC=198.51.100.77 DST=203.0.113.10 LEN=128 PROTO=UDP SPT=62201 DPT=62206 RELAY=0",
+		"00:00:02 server.opennhp.org [NHP-PASS] REASON=NHP_RELAY SRC=198.51.100.78 DST=203.0.113.10 LEN=128 PROTO=UDP SPT=62201 DPT=62206 RELAY=1",
+		"00:00:03 server.opennhp.org [NHP-PASS] REASON=KNOCK_ADMITTED SRC=198.51.100.79 DST=203.0.113.10 LEN=128 PROTO=UDP SPT=62201 DPT=62206 RELAY=0",
+		"00:00:04 server.opennhp.org [NHP-PASS] REASON=SSH_RELAY SRC=198.51.100.80 DST=203.0.113.10 LEN=60 PROTO=TCP SPT=44001 DPT=22 RELAY=1",
+		"00:00:05 server.opennhp.org [NHP-PASS] REASON=DHCP_CLIENT SRC=198.51.100.81 DST=203.0.113.10 LEN=300 PROTO=UDP SPT=67 DPT=68 RELAY=0",
+		// A PASS reason this exporter has never seen, carrying a key it does
+		// not know: still dropped, and not counted as an unparsed line.
+		"00:00:06 server.opennhp.org [NHP-PASS] REASON=SOMETHING_NEW SRC=198.51.100.82 PAYLOAD=hello",
+		// A PASS line from one of our own addresses is a PASS drop too.
+		"00:00:07 server.opennhp.org [NHP-PASS] REASON=NHP_DEFAULT SRC=203.0.113.10 DST=203.0.113.10 LEN=128 PROTO=UDP SPT=1 DPT=2 RELAY=0",
+		"00:00:08 server.opennhp.org [NHP-DROP] REASON=TCP_SYN_SCAN SRC=198.51.100.90 DST=203.0.113.10 LEN=60 PROTO=TCP SPT=44001 DPT=443 RELAY=0",
+	}
+	in := writeGz(t, dir, "nhp_server_xdp-2026-11-10.log.gz", strings.Join(lines, "\n")+"\n")
+	outDir := filepath.Join(dir, "out")
+	runExportOK(t, in, "2026-11-10", outDir, dir)
+
+	body := readGz(t, filepath.Join(outDir, "2026-11-10.jsonl.gz"))
+	if strings.Contains(body, "[NHP-PASS]") {
+		t.Fatal("a PASS event was exported")
+	}
+	kept := strings.Split(strings.TrimSpace(body), "\n")
+	if len(kept) != 1 || !strings.Contains(kept[0], "SRC=198.51.100.90") {
+		t.Fatalf("want exactly the one DROP line, got %d lines", len(kept))
+	}
+
+	raw, err := os.ReadFile(filepath.Join(outDir, "2026-11-10.manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var man exportManifest
+	if err := json.Unmarshal(raw, &man); err != nil {
+		t.Fatal(err)
+	}
+	if man.RecordCount != 1 || man.Files[0].Records != 1 {
+		t.Errorf("record counts = %d/%d, want 1/1", man.RecordCount, man.Files[0].Records)
+	}
+	joined := strings.Join(man.Redactions, "\n")
+	if !strings.Contains(joined, "7 line(s) dropped: PASS events are never exported") {
+		t.Errorf("PASS-drop count missing from redactions: %q", joined)
+	}
+}
+
+// TestExportCheckRejectsPassEvents pins the second pass: a file that carries
+// a PASS event (an older exporter's output, a hand edit) is refused before
+// it can be committed.
+func TestExportCheckRejectsPassEvents(t *testing.T) {
+	dir := setup(t)
+	in := writeGz(t, dir, "2026-11-11.jsonl.gz", strings.Join([]string{
+		"00:00:01 nhp-server [NHP-DROP] REASON=TCP_OTHER SRC=198.51.100.77 LEN=60 PROTO=TCP SPT=1 DPT=2 RELAY=0",
+		"00:00:02 nhp-server [NHP-PASS] REASON=NHP_DEFAULT SRC=198.51.100.78 LEN=60 PROTO=UDP SPT=1 DPT=2 RELAY=0",
+	}, "\n")+"\n")
+
+	err := runExport([]string{
+		"-check", "-in", in, "-day", "2026-11-11",
+		"-own", filepath.Join(dir, "deny.txt"),
+		"-removals", filepath.Join(dir, "removals.txt"),
+	}, &bytes.Buffer{})
+	var ee *exitError
+	if !errors.As(err, &ee) || ee.code != exitValidation {
+		t.Fatalf("want a validation refusal (exit 3), got %v", err)
+	}
+	if !strings.Contains(err.Error(), "line 2 violates rule pass-event") {
+		t.Errorf("error should name the line and the rule, got %q", err)
+	}
+	if strings.Contains(err.Error(), "198.51.100.78") {
+		t.Errorf("error echoed the address: %q", err)
 	}
 }

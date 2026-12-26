@@ -24,7 +24,7 @@ import (
 // exportCollectorVersion names the sanitization rules the file was produced
 // with. Bump the "sanitization vN" part whenever a rule changes, so a reader
 // can tell which transformations a given file went through.
-const exportCollectorVersion = "xdplog-report export; sanitization v1"
+const exportCollectorVersion = "xdplog-report export; sanitization v2"
 
 // exitValidation is the exit code for a fail-closed refusal: the output was
 // deleted and nothing must be uploaded. It is distinct from 1 (a usage or I/O
@@ -63,6 +63,9 @@ var (
 		"REASON": valEnum, "SRC": valAddr, "DST": valAddr, "LEN": valUint,
 		"PROTO": valEnum, "SPT": valUint, "DPT": valUint, "RELAY": valUint,
 	}
+	// PASS is listed only so that nhpTag() can tell a PASS event apart from
+	// an unknown tag; the sanitizer drops every PASS line whole (R0 in
+	// sanitizer.line) and the validator refuses one in a file on disk.
 	allowedKeys = map[string]map[string]string{
 		"PASS": eventKeys,
 		"DROP": eventKeys,
@@ -150,6 +153,17 @@ func (s *sanitizer) line(f []string) (out []string, drop string, err error) {
 	if !ok {
 		return nil, "unparsed", nil
 	}
+	// R0: no PASS event is ever exported. An allowed packet on the knock
+	// port is written for every knock-shaped datagram, which includes the
+	// knocks of people who legitimately use the demo — they are third
+	// parties, so no deny list can tell them from anybody else, and
+	// publishing their addresses (and the times they knocked) as attack
+	// telemetry in a repository whose history keeps them would be wrong.
+	// The tag alone decides: a PASS line this exporter has never seen is
+	// dropped too, and its contents are never looked at.
+	if tag == "PASS" {
+		return nil, "pass", nil
+	}
 	// R1: the component id is our own hostname and is on every line. Replace
 	// it unconditionally, so the result does not depend on the deny list
 	// knowing that hostname.
@@ -206,11 +220,11 @@ func (s *sanitizer) line(f []string) (out []string, drop string, err error) {
 type exportCounts struct {
 	in, out          int
 	unparsed, own    int
-	removal          int
+	removal, pass    int
 	budgetTextFixups int
 }
 
-func (c exportCounts) dropped() int { return c.unparsed + c.own + c.removal }
+func (c exportCounts) dropped() int { return c.unparsed + c.own + c.removal + c.pass }
 
 // openLog opens a plain or gzipped log file for reading.
 func openLog(path string) (io.ReadCloser, error) {
@@ -530,6 +544,7 @@ func redactionNotes(id string, c exportCounts) []string {
 	return []string{
 		fmt.Sprintf("component id replaced with the constant %q", id),
 		"DST token removed from every event line",
+		fmt.Sprintf("%d line(s) dropped: PASS events are never exported (they carry legitimate clients' addresses)", c.pass),
 		fmt.Sprintf("%d line(s) dropped: source address is one of our own", c.own),
 		fmt.Sprintf("%d line(s) dropped: source address is on the removal list", c.removal),
 		"free text after EVENT_LOG_BUDGET_EXHAUSTED BYTES=<n> removed",
@@ -568,6 +583,8 @@ func sanitizeFile(path string, s *sanitizer) ([]string, exportCounts, error) {
 			c.own++
 		case "removal":
 			c.removal++
+		case "pass":
+			c.pass++
 		default:
 			c.unparsed++
 		}

@@ -607,11 +607,23 @@ on the removals list) is dropped whole, a budget line keeps only
 kept verbatim. An unknown tag, key or value is counted and, under the default
 `-strict`, refuses the whole day.
 
+**No `[NHP-PASS]` event is ever exported.** The tag alone decides, before any
+other field is looked at, so no PASS reason can be added back by a future
+build. The server's filter writes a PASS line for every knock-shaped datagram
+on the knock port (`REASON=NHP_DEFAULT`, and `NHP_RELAY` for a relayed one),
+which includes the knocks of people who legitimately use the demo: they are
+third parties, so neither the own-address list nor the removals list can tell
+them from anybody else, and publishing their addresses and the times they
+knocked as attack telemetry — in a repository whose history keeps them after
+a removal — would be wrong. `[NHP-STAT]` PASS aggregates carry counts only and
+are still exported. A day published by an earlier build is redone with
+`xdpstats-publish.sh --re-export <day>`.
+
 Before it exits it re-reads the file it just wrote, with only the deny lists,
 and refuses (exit code 3, output deleted, error names the line number and the
 rule but never the content) if an own address, hostname, instance id or `DST`
-token survived anywhere, or if a line no longer parses. An empty deny list is
-refused outright.
+token survived anywhere, if a PASS event is present, or if a line no longer
+parses. An empty deny list is refused outright.
 
 ### Tests
 

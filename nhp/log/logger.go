@@ -6,7 +6,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 )
@@ -14,6 +13,7 @@ import (
 const (
 	LogQueueSize       = 1024
 	ShowCallerFileLine = true
+	maxMessageLen      = 8 * 1024
 )
 
 // Log levels for use with NewLogger.
@@ -226,14 +226,12 @@ type Logger struct {
 // maxMessageLen limits one log message. Messages quote text chosen by remote
 // senders, such as user ids and parse errors, and without a limit a small
 // compressed packet could write a megabyte per line.
-const maxMessageLen = 8 * 1024
-
 func formatMessage(format string, args ...any) string {
 	msg := fmt.Sprintf(format, args...)
 	if len(msg) <= maxMessageLen {
 		return msg
 	}
-	return fmt.Sprintf("%s... (%d bytes, truncated)", strings.ToValidUTF8(msg[:maxMessageLen], ""), len(msg))
+	return fmt.Sprintf("%s... (%d bytes)", msg[:maxMessageLen], len(msg))
 }
 
 func BlackholeLogf(format string, args ...any) {}

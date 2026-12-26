@@ -1,0 +1,531 @@
+#!/bin/bash
+# xdpstats-publish.sh
+#
+# Publishes the nhp-server XDP event logs to OpenNHP/nhp-dataset, keeping the
+# full source addresses and removing only our own infrastructure identifiers.
+#
+# Driven by xdpstats-publish.timer on the relay host (OnCalendar=*-*-* 01:10:00
+# UTC, Persistent=true), i.e. after the collector's 00:20 tick has pulled the
+# finished day into the raw cache. It is deliberately NOT part of
+# xdpstats-collect.sh: a publishing failure must not stop the stats site from
+# being rebuilt, and this script needs network and git credentials the
+# collector's sandbox does not have.
+#
+# This script contains no sanitization logic. All of it lives in
+# `xdplog-report export`, which sanitizes, writes the manifest, and then
+# re-validates the file on disk against the deny lists before anything is
+# copied into the clone. A refusal there is final: nothing is committed.
+#
+# Modes:
+#   (default)          every completed UTC day in the raw cache, one commit each
+#   --backfill         the same, pushing once per month instead of once per day
+#   --re-export <day>  redo one published day (raw cache if it still has it,
+#                      otherwise the published, already-sanitized file)
+#   --re-export-all    redo every published day
+#   --stage-only       sanitize into the staging directory and stop: no commit,
+#                      no push. This is the first-day human review, and it is
+#                      the one mode that runs even when publishing is off. It
+#                      prints the manifest and the record count, never the
+#                      sanitized lines: those carry full third-party source
+#                      addresses and must not end up in a CI transcript. The
+#                      staged day is left on disk for review on the host.
+#   --staged-day       print the day the last --stage-only run staged, after
+#                      re-validating it against the current deny lists; fail
+#                      when nothing is staged. The deploy enables the timer
+#                      only when this succeeds, so enabling is a separate run
+#                      from the one that staged the day for review.
+#
+# Publishing is off unless /etc/nhp-xdpstats-dataset sets
+# XDPSTATS_DATASET_PUBLISH=1 (installed by deploy-xdpstats only when the
+# workflow's dataset_publish input is "yes"). The timer is a second switch
+# (the workflow's dataset_publish_enable input): staging a day never enables
+# it, because a Persistent=true timer that has never run fires immediately
+# and would publish the whole raw cache seconds after the review output.
+
+set -euo pipefail
+
+# ---- paths ------------------------------------------------------------------
+XDPSTATS_DIR="${XDPSTATS_DIR:-/home/ec2-user/xdpstats}"
+RAW_DIR="${XDPSTATS_RAW_DIR:-$XDPSTATS_DIR/raw/server}"
+WORK_DIR="${XDPSTATS_WORK_DIR:-$XDPSTATS_DIR/dataset}"
+STAGE_DIR="${XDPSTATS_STAGE_DIR:-$XDPSTATS_DIR/export}"
+LOG_FILE="${XDPSTATS_PUBLISH_LOG:-$XDPSTATS_DIR/publish.log}"
+LOCK_FILE="${XDPSTATS_PUBLISH_LOCK:-$XDPSTATS_DIR/.publish.lock}"
+FAILED_MARKER="${XDPSTATS_PUBLISH_FAILED:-$XDPSTATS_DIR/publish.failed}"
+DENY_FILE="${XDPSTATS_DATASET_DENY:-$XDPSTATS_DIR/deny.txt}"
+REPORT_BIN="${XDPSTATS_REPORT_BIN:-/usr/local/bin/xdplog-report}"
+SSH_KEY="${XDPSTATS_DATASET_KEY:-$HOME/.ssh/nhp_dataset_key}"
+KNOWN_HOSTS="${XDPSTATS_DATASET_KNOWN_HOSTS:-$HOME/.ssh/known_hosts_dataset}"
+REMOTE="${XDPSTATS_DATASET_REMOTE:-git@github.com:OpenNHP/nhp-dataset.git}"
+BRANCH="${XDPSTATS_DATASET_BRANCH:-main}"
+VENDOR="${XDPSTATS_DATASET_VENDOR:-opennhp}"
+COMPONENT="${XDPSTATS_DATASET_COMPONENT:-nhp-server}"
+# The first day the public site counts; earlier days are a partial record and
+# are not published. Same constant as xdplog-report's defaultSiteSince.
+SINCE="${XDPSTATS_DATASET_SINCE:-2026-10-16}"
+COMMIT_NAME="${XDPSTATS_DATASET_COMMIT_NAME:-opennhp-xdpstats-publisher}"
+COMMIT_EMAIL="${XDPSTATS_DATASET_COMMIT_EMAIL:-xdpstats-publisher@opennhp.org}"
+TODAY="$(date -u +%Y-%m-%d)"
+
+# ---- flags ------------------------------------------------------------------
+MODE="daily"
+REEXPORT_DAY=""
+STAGE_ONLY=0
+PRINT_STAGED=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --backfill)      MODE="backfill" ;;
+    --re-export-all) MODE="re-export-all" ;;
+    --stage-only)    STAGE_ONLY=1 ;;
+    --staged-day)    PRINT_STAGED=1 ;;
+    -h|--help)       sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --re-export)
+      MODE="re-export"
+      REEXPORT_DAY="${2:-}"
+      if [ -z "$REEXPORT_DAY" ]; then
+        echo "xdpstats-publish: --re-export needs a YYYY-MM-DD argument" >&2
+        exit 64
+      fi
+      shift
+      ;;
+    *) echo "xdpstats-publish: unknown argument: $1" >&2; exit 64 ;;
+  esac
+  shift
+done
+
+log() {
+  printf '%s [%s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${1:-info}" "${2:-}" >>"$LOG_FILE"
+}
+
+fail() {
+  log "error" "$*"
+  printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >"$FAILED_MARKER"
+  echo "xdpstats-publish: $*" >&2
+  exit 1
+}
+
+mkdir -p "$STAGE_DIR"
+chmod 0700 "$STAGE_DIR"
+touch "$LOG_FILE"
+
+# The day the last --stage-only run staged, and nothing else. This is the
+# gate the deploy's enable step asks: it must succeed on the strength of a
+# *previous* run's staging, so it deliberately stages nothing itself and
+# needs neither the clone nor the publish switch.
+STAGED_MARKER="$STAGE_DIR/staged-day"
+if [ "$PRINT_STAGED" -eq 1 ]; then
+  if [ ! -r "$STAGED_MARKER" ]; then
+    echo "xdpstats-publish: no day is staged for review on this host; run --stage-only first" >&2
+    exit 1
+  fi
+  staged_day="$(cat "$STAGED_MARKER")"
+  case "$staged_day" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
+    *) echo "xdpstats-publish: the staged-day marker does not hold a date; run --stage-only again" >&2; exit 1 ;;
+  esac
+  staged_data="$STAGE_DIR/$staged_day/$staged_day.jsonl.gz"
+  if [ ! -r "$staged_data" ] || [ ! -r "$STAGE_DIR/$staged_day/$staged_day.manifest.json" ]; then
+    echo "xdpstats-publish: the staged files for $staged_day are gone; run --stage-only again" >&2
+    exit 1
+  fi
+  if [ ! -x "$REPORT_BIN" ]; then
+    fail "xdplog-report binary missing at $REPORT_BIN"
+  fi
+  if [ ! -r "$DENY_FILE" ]; then
+    fail "deny list missing or unreadable: $DENY_FILE"
+  fi
+  # Re-validated against the deny and removal lists as they are now: a list
+  # that changed since staging must stop the enable, not be discovered by
+  # tomorrow's run. Same path as removals_file() below, which is not defined
+  # yet at this point.
+  staged_check=(export -check -in "$staged_data" -day "$staged_day" -own "$DENY_FILE" -id "$COMPONENT")
+  staged_removals="${XDPSTATS_DATASET_REMOVALS:-$WORK_DIR/removals.txt}"
+  if [ -r "$staged_removals" ]; then
+    staged_check+=(-removals "$staged_removals")
+  fi
+  if ! "$REPORT_BIN" "${staged_check[@]}" >>"$LOG_FILE" 2>&1; then
+    fail "the staged day $staged_day no longer validates against the current lists; run --stage-only again"
+  fi
+  printf '%s\n' "$staged_day"
+  exit 0
+fi
+
+# The publish switch. --stage-only is exempt: it is how a maintainer reviews
+# the first sanitized day before turning publishing on, so it must work with
+# publishing off.
+if [ "$STAGE_ONLY" -eq 0 ] && [ "${XDPSTATS_DATASET_PUBLISH:-0}" != "1" ]; then
+  log "info" "publishing is disabled (XDPSTATS_DATASET_PUBLISH != 1); nothing to do"
+  exit 0
+fi
+
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$LOCK_FILE"
+  if ! flock -n 9; then
+    log "info" "another publish run is in progress; exiting"
+    exit 0
+  fi
+else
+  # No flock(1): an atomic mkdir is the portable equivalent. The deploy host
+  # has util-linux, so this branch only runs off it (the script's own test),
+  # but a run must never proceed unlocked.
+  LOCK_DIR="${LOCK_FILE}.d"
+  if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    log "info" "another publish run is in progress; exiting"
+    exit 0
+  fi
+  trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
+fi
+
+if [ ! -x "$REPORT_BIN" ]; then
+  fail "xdplog-report binary missing at $REPORT_BIN"
+fi
+if [ ! -r "$DENY_FILE" ]; then
+  fail "deny list missing or unreadable: $DENY_FILE"
+fi
+
+# GitHub's host keys are pinned; we never trust on first use. Only set up the
+# SSH command when the run actually talks to an SSH remote, so a local
+# file:// remote (the script test) needs no key at all.
+if [ "${XDPSTATS_DATASET_NO_SSH:-0}" != "1" ]; then
+  if [ ! -r "$SSH_KEY" ]; then
+    fail "dataset deploy key missing or unreadable: $SSH_KEY"
+  fi
+  if [ ! -r "$KNOWN_HOSTS" ]; then
+    fail "known_hosts missing or unreadable: $KNOWN_HOSTS; refusing to trust GitHub's host key on first use"
+  fi
+  export GIT_SSH_COMMAND="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KNOWN_HOSTS -o BatchMode=yes"
+fi
+export GIT_TERMINAL_PROMPT=0
+
+GIT=(git -c "user.name=$COMMIT_NAME" -c "user.email=$COMMIT_EMAIL" -c advice.detachedHead=false)
+
+# ---- clone / sync -----------------------------------------------------------
+# The repository's HEAD is the only state: a day already published with the
+# same content is skipped by comparing hashes, so there is no local state file
+# to drift from what was actually pushed.
+sync_clone() {
+  if [ ! -d "$WORK_DIR/.git" ]; then
+    log "info" "cloning $REMOTE into $WORK_DIR"
+    rm -rf "$WORK_DIR"
+    if ! "${GIT[@]}" clone --branch "$BRANCH" "$REMOTE" "$WORK_DIR" >>"$LOG_FILE" 2>&1; then
+      fail "clone of $REMOTE failed; is the deploy key registered on nhp-dataset?"
+    fi
+    return
+  fi
+  if ! "${GIT[@]}" -C "$WORK_DIR" fetch origin "$BRANCH" >>"$LOG_FILE" 2>&1; then
+    fail "fetch from $REMOTE failed"
+  fi
+  if ! "${GIT[@]}" -C "$WORK_DIR" reset --hard "origin/$BRANCH" >>"$LOG_FILE" 2>&1; then
+    fail "reset to origin/$BRANCH failed"
+  fi
+}
+
+# remotes_file is the removals list: it lives in the clone (nhp-dataset's own
+# removals.txt) unless a private path is configured.
+removals_file() {
+  if [ -n "${XDPSTATS_DATASET_REMOVALS:-}" ]; then
+    printf '%s' "$XDPSTATS_DATASET_REMOVALS"
+    return
+  fi
+  printf '%s' "$WORK_DIR/removals.txt"
+}
+
+# ---- helpers ----------------------------------------------------------------
+data_rel() {
+  local day="$1"
+  printf 'data/%s/%s/%s/%s.jsonl.gz' "$VENDOR" "${day:0:4}" "${day:5:2}" "$day"
+}
+
+raw_file() { printf '%s/nhp_server_xdp-%s.log.gz' "$RAW_DIR" "$1"; }
+
+# Days already present in the clone, one per line, sorted.
+published_days() {
+  [ -d "$WORK_DIR/data/$VENDOR" ] || return 0
+  ( cd "$WORK_DIR" && find "data/$VENDOR" -type f -name '*.jsonl.gz' 2>/dev/null \
+      | sed 's#.*/##; s#\.jsonl\.gz$##' | sort )
+}
+
+# Completed days still in the raw cache and inside the publishing window.
+cached_days() {
+  [ -d "$RAW_DIR" ] || return 0
+  local f day
+  for f in "$RAW_DIR"/nhp_server_xdp-*.log.gz; do
+    [ -e "$f" ] || continue
+    day="$(basename "$f")"
+    day="${day#nhp_server_xdp-}"
+    day="${day%.log.gz}"
+    case "$day" in
+      [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
+      *) continue ;;
+    esac
+    # Only finished days: today's file is still being written.
+    # ISO dates compare correctly as strings.
+    [[ "$day" < "$TODAY" ]] || continue
+    [[ "$day" < "$SINCE" ]] && continue
+    printf '%s\n' "$day"
+  done | sort
+}
+
+# sha256_of_stdin exists because the deploy host (AL2023) has sha256sum and a
+# developer laptop may only have shasum; both produce the same digest.
+sha256_of_stdin() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum | cut -d' ' -f1
+  else
+    shasum -a 256 | cut -d' ' -f1
+  fi
+}
+
+# date_shift <day> <delta> prints <day> shifted by <delta> days (e.g. "+1",
+# "-1"), in UTC. GNU date first, BSD date second, so the script's own test can
+# run off the deploy host.
+date_shift() {
+  local day="$1" delta="$2" sign="" n
+  n="$delta"
+  if date -u -d "$day $delta day" +%Y-%m-%d 2>/dev/null; then
+    return 0
+  fi
+  case "$delta" in
+    -*) sign="-"; n="${delta#-}" ;;
+    +*) n="${delta#+}" ;;
+  esac
+  if [ -n "$sign" ]; then
+    date -u -j -v-"${n}"d -f "%Y-%m-%d" "$day" +%Y-%m-%d
+  else
+    # -v+Nd, not -vNd: the latter sets the day-of-month to N.
+    date -u -j -v+"${n}"d -f "%Y-%m-%d" "$day" +%Y-%m-%d
+  fi
+}
+
+uncompressed_sha() { gzip -dc "$1" | sha256_of_stdin; }
+
+# head_file_sha prints the sha256 of the *uncompressed* published day, or
+# returns 1 when the day is not in HEAD. Comparing uncompressed content means
+# a different gzip implementation cannot turn an identical day into a new
+# commit.
+head_file_sha() {
+  local day="$1" rel
+  rel="$(data_rel "$day")"
+  "${GIT[@]}" -C "$WORK_DIR" cat-file -e "HEAD:$rel" 2>/dev/null || return 1
+  "${GIT[@]}" -C "$WORK_DIR" cat-file -e "HEAD:${rel%.jsonl.gz}.manifest.json" 2>/dev/null || return 1
+  "${GIT[@]}" -C "$WORK_DIR" show "HEAD:$rel" | gzip -dc | sha256_of_stdin
+}
+
+push_with_retry() {
+  local attempt
+  for attempt in 1 2 3; do
+    if "${GIT[@]}" -C "$WORK_DIR" push origin "$BRANCH" >>"$LOG_FILE" 2>&1; then
+      return 0
+    fi
+    # The dataset's aggregate bot commits to main after every data push, so a
+    # rejection here is the normal case, not an error.
+    log "info" "push rejected (attempt $attempt); rebasing onto origin/$BRANCH"
+    if ! "${GIT[@]}" -C "$WORK_DIR" pull --rebase origin "$BRANCH" >>"$LOG_FILE" 2>&1; then
+      fail "rebase onto origin/$BRANCH failed"
+    fi
+  done
+  fail "push to $REMOTE failed three times"
+}
+
+# publish_day sanitizes one day into the staging directory and, unless this is
+# a --stage-only run, commits it to the clone. It never pushes; the caller
+# decides when.
+publish_day() {
+  local day="$1" input="$2"
+  local stage="$STAGE_DIR/$day"
+  rm -rf "$stage"
+  mkdir -p "$stage"
+  chmod 0700 "$stage"
+
+  local removals args out
+  removals="$(removals_file)"
+  args=(-in "$input" -day "$day" -out "$stage" -own "$DENY_FILE"
+        -id "$COMPONENT" -component "$COMPONENT" -vendor "$VENDOR" -since "$SINCE")
+  if [ -r "$removals" ]; then
+    args+=(-removals "$removals")
+  fi
+
+  if ! out="$("$REPORT_BIN" export "${args[@]}" 2>>"$LOG_FILE")"; then
+    fail "export of $day refused (nothing staged, nothing committed); see $LOG_FILE"
+  fi
+  log "info" "staged $day: $out"
+
+  if [ "$STAGE_ONLY" -eq 1 ]; then
+    # No sanitized line is printed: each one carries a full third-party
+    # source address, and this output goes into a CI transcript. The
+    # manifest and the export's own counts are what a reviewer needs here;
+    # the lines are reviewed on the host, where the staged day is left.
+    printf '%s\n' "$day" >"$STAGED_MARKER"
+    chmod 0600 "$STAGED_MARKER"
+    echo "--- $day export: $out"
+    echo "--- $day manifest ---"
+    cat "$stage/$day.manifest.json"
+    echo "--- staged in $stage (kept for review; no lines printed) ---"
+    echo "review on the host: gzip -dc $stage/$day.jsonl.gz | head -50"
+    return 0
+  fi
+
+  local staged="$stage/$day.jsonl.gz" sha head_sha
+  sha="$(uncompressed_sha "$staged")"
+  if head_sha="$(head_file_sha "$day")" && [ "$head_sha" = "$sha" ]; then
+    log "info" "$day is already published with identical content; skipping"
+    return 0
+  fi
+
+  local rel dest dir
+  rel="$(data_rel "$day")"
+  dest="$WORK_DIR/$rel"
+  dir="$(dirname "$dest")"
+  mkdir -p "$dir"
+  cp "$staged" "$dest"
+  cp "$stage/$day.manifest.json" "$dir/$day.manifest.json"
+  local add=("$rel" "data/$VENDOR/${day:0:4}/${day:5:2}/$day.manifest.json")
+  if [ -f "$stage/$day.sig" ]; then
+    cp "$stage/$day.sig" "$dir/$day.sig"
+    add+=("data/$VENDOR/${day:0:4}/${day:5:2}/$day.sig")
+  fi
+
+  # The last gate, on the bytes that are actually about to be committed.
+  local check=(export -check -in "$dest" -day "$day" -own "$DENY_FILE" -id "$COMPONENT")
+  if [ -r "$removals" ]; then
+    check+=(-removals "$removals")
+  fi
+  if ! "$REPORT_BIN" "${check[@]}" >>"$LOG_FILE" 2>&1; then
+    "${GIT[@]}" -C "$WORK_DIR" checkout -- . >>"$LOG_FILE" 2>&1 || true
+    fail "post-copy validation of $day failed; nothing committed"
+  fi
+
+  if ! "${GIT[@]}" -C "$WORK_DIR" add -- "${add[@]}" >>"$LOG_FILE" 2>&1; then
+    fail "git add failed for $day"
+  fi
+  if ! "${GIT[@]}" -C "$WORK_DIR" commit -m "data($VENDOR): $COMPONENT XDP log $day" >>"$LOG_FILE" 2>&1; then
+    fail "git commit failed for $day"
+  fi
+  log "info" "committed $day"
+  COMMITTED=1
+}
+
+# maybe_push pushes at the granularity the mode asks for: every day for the
+# daily and single re-export modes, once per month for the bulk ones, so a
+# backfill does not race the dataset's aggregate bot once per day.
+maybe_push() {
+  local day="$1"
+  [ "${COMMITTED:-0}" -eq 1 ] || return 0
+  case "$MODE" in
+    backfill|re-export-all)
+      if [ "${day:0:7}" = "${PUSHED_MONTH:-}" ]; then
+        return 0
+      fi
+      push_with_retry
+      PUSHED_MONTH="${day:0:7}"
+      ;;
+    *)
+      push_with_retry
+      ;;
+  esac
+  COMMITTED=0
+}
+
+# write_coverage regenerates data/<vendor>/COVERAGE.md: the days published and
+# the days between the first one and yesterday that are not. The manifest
+# schema is closed, so a missing-day list cannot live there.
+write_coverage() {
+  local out="$WORK_DIR/data/$VENDOR/COVERAGE.md"
+  local days first last day
+  days="$(published_days)"
+  first="$(printf '%s\n' "$days" | head -1)"
+  [ -n "$first" ] || return 0
+  last="$(date_shift "$TODAY" -1)"
+  {
+    echo "# $VENDOR coverage"
+    echo
+    echo "Generated by xdpstats-publish.sh. A day listed as missing has no"
+    echo "published file: either the raw log aged out of the relay's 90-day"
+    echo "cache before publishing was enabled, or the collector never pulled it."
+    echo
+    echo "## Published days"
+    echo
+    printf '%s\n' "$days" | sed 's/^/- /'
+    echo
+    echo "## Missing days ($first .. $last)"
+    echo
+    day="$first"
+    while [[ ! "$day" > "$last" ]]; do
+      if ! printf '%s\n' "$days" | grep -qx "$day"; then
+        echo "- $day"
+      fi
+      next="$(date_shift "$day" +1)"
+      # A date helper that stops advancing would spin here forever.
+      [[ "$next" > "$day" ]] || break
+      day="$next"
+    done
+  } >"$out.tmp"
+  if [ -f "$out" ] && cmp -s "$out.tmp" "$out"; then
+    rm -f "$out.tmp"
+    return 0
+  fi
+  mv "$out.tmp" "$out"
+  "${GIT[@]}" -C "$WORK_DIR" add -- "data/$VENDOR/COVERAGE.md" >>"$LOG_FILE" 2>&1 || true
+  "${GIT[@]}" -C "$WORK_DIR" commit -m "data($VENDOR): update coverage" >>"$LOG_FILE" 2>&1 || true
+  COMMITTED=1
+}
+
+# ---- main -------------------------------------------------------------------
+COMMITTED=0
+PUSHED_MONTH=""
+
+sync_clone
+
+case "$MODE" in
+  daily|backfill) DAYS="$(cached_days)" ;;
+  re-export)      DAYS="$REEXPORT_DAY" ;;
+  re-export-all)  DAYS="$(published_days)" ;;
+esac
+
+if [ -z "$DAYS" ]; then
+  log "info" "no days to publish (mode=$MODE)"
+  rm -f "$FAILED_MARKER"
+  exit 0
+fi
+
+# A stage-only run is a review of one day: the most recent finished one,
+# unless a specific day was named with --re-export.
+if [ "$STAGE_ONLY" -eq 1 ]; then
+  DAYS="$(printf '%s\n' "$DAYS" | tail -1)"
+fi
+
+while IFS= read -r day; do
+  [ -n "$day" ] || continue
+  input=""
+  if [ "$MODE" = "re-export" ] || [ "$MODE" = "re-export-all" ]; then
+    if [ -r "$(raw_file "$day")" ]; then
+      input="$(raw_file "$day")"
+    else
+      # The raw cache has aged out: redo the day from the published,
+      # already-sanitized file. The sanitizer is idempotent, so this applies
+      # the current deny and removal lists to it.
+      input="$WORK_DIR/$(data_rel "$day")"
+      [ -r "$input" ] || fail "no raw cache and no published file for $day"
+    fi
+  else
+    input="$(raw_file "$day")"
+  fi
+  publish_day "$day" "$input"
+  maybe_push "$day"
+done <<<"$DAYS"
+
+if [ "$STAGE_ONLY" -eq 0 ]; then
+  write_coverage
+  if [ "${COMMITTED:-0}" -eq 1 ]; then
+    push_with_retry
+  fi
+fi
+
+# A stage-only run leaves its day (and the staged-day marker) in place for
+# the human review and for the enable gate; every other mode wipes the
+# staging directory, which also retires the marker.
+if [ "$STAGE_ONLY" -eq 0 ]; then
+  rm -rf "${STAGE_DIR:?}"/* 2>/dev/null || true
+fi
+rm -f "$FAILED_MARKER"
+log "info" "complete: mode=$MODE days=$(printf '%s' "$DAYS" | tr '\n' ' ')"

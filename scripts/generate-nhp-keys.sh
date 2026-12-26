@@ -130,6 +130,19 @@ EXISTING_DEMOAPP_SESSION_KEY=$(echo "$SECRETS_JSON" | jq -r '.demoapp_session_ke
 # Ed25519 is preferred over RSA for the small line and fast verification.
 EXISTING_STATS_COLLECTOR_PRIV=$(echo "$SECRETS_JSON" | jq -r '.stats_collector_ssh_private_key // empty')
 EXISTING_STATS_COLLECTOR_PUB=$(echo "$SECRETS_JSON" | jq -r '.stats_collector_ssh_public_key // empty')
+# nhp-dataset publisher SSH keypair. The relay uses this private key to push
+# sanitized nhp-server XDP logs to OpenNHP/nhp-dataset. It is a *deploy key*
+# scoped to that one repository (write access there and nowhere else), and its
+# public half has to be registered on nhp-dataset by a maintainer before the
+# publisher can push — see terraform/demo/RUNBOOK.md. Passphrase-less, 0600 on
+# the relay at ~/.ssh/nhp_dataset_key. Force-rotate only on --regenerate.
+EXISTING_NHP_DATASET_PRIV=$(echo "$SECRETS_JSON" | jq -r '.nhp_dataset_deploy_private_key // empty')
+EXISTING_NHP_DATASET_PUB=$(echo "$SECRETS_JSON" | jq -r '.nhp_dataset_deploy_public_key // empty')
+# Optional ed25519 manifest signing key (PKCS#8 PEM). The dataset accepts
+# unsigned manifests (signature: null), so this is only generated when the
+# operator asks for it by pre-seeding the secret or passing --regenerate; the
+# matching public half belongs in nhp-dataset's vendors/opennhp/signing-key.pub.
+EXISTING_NHP_DATASET_SIGN_PRIV=$(echo "$SECRETS_JSON" | jq -r '.nhp_dataset_signing_private_key // empty')
 
 # --- Generate or reuse keys ---
 generate_keys() {
@@ -321,6 +334,46 @@ while IFS= read -r line; do
   [ -n "$line" ] && printf '::add-mask::%s\n' "$line"
 done <<< "$STATS_COLLECTOR_SSH_PRIVATE_KEY"
 
+# --- nhp-dataset publisher deploy key ---------------------------------------
+# Same idempotent shape as the collector keypair above, including the mktemp -d
+# (ssh-keygen refuses to write over an existing file and would prompt on a
+# non-TTY runner).
+NHP_DATASET_KEYGEN_DIR=$(mktemp -d -t nhp_dataset_keygen.XXXXXX)
+NHP_DATASET_KEYGEN_OUT="$NHP_DATASET_KEYGEN_DIR/dataset_key"
+if [[ "$REGENERATE" == "true" || -z "$EXISTING_NHP_DATASET_PRIV" || -z "$EXISTING_NHP_DATASET_PUB" ]]; then
+  echo "  Generating new nhp-dataset deploy keypair..." >&2
+  ssh-keygen -t ed25519 -N "" -C "nhp-dataset-publisher" -f "$NHP_DATASET_KEYGEN_OUT" >/dev/null
+  NHP_DATASET_DEPLOY_PRIVATE_KEY=$(cat "$NHP_DATASET_KEYGEN_OUT")
+  NHP_DATASET_DEPLOY_PUBLIC_KEY=$(cat "$NHP_DATASET_KEYGEN_OUT.pub")
+  echo "  !! Register this public key on OpenNHP/nhp-dataset (Settings -> Deploy keys," >&2
+  echo "     Allow write) before the publisher can push:" >&2
+  echo "     $NHP_DATASET_DEPLOY_PUBLIC_KEY" >&2
+else
+  echo "  Reusing existing nhp-dataset deploy keypair from AWS SM" >&2
+  NHP_DATASET_DEPLOY_PRIVATE_KEY="$EXISTING_NHP_DATASET_PRIV"
+  NHP_DATASET_DEPLOY_PUBLIC_KEY="$EXISTING_NHP_DATASET_PUB"
+fi
+rm -rf "$NHP_DATASET_KEYGEN_DIR"
+while IFS= read -r line; do
+  [ -n "$line" ] && printf '::add-mask::%s\n' "$line"
+done <<< "$NHP_DATASET_DEPLOY_PRIVATE_KEY"
+
+# Optional manifest signing key. Never regenerated once it exists (rotating it
+# invalidates the key_id of every signed manifest already published); only
+# created when the field is empty.
+if [[ -z "$EXISTING_NHP_DATASET_SIGN_PRIV" ]]; then
+  echo "  Generating new nhp-dataset manifest signing key (ed25519)..." >&2
+  NHP_DATASET_SIGNING_PRIVATE_KEY=$(openssl genpkey -algorithm ed25519 2>/dev/null)
+  echo "  !! Its public half belongs in nhp-dataset vendors/opennhp/signing-key.pub:" >&2
+  echo "     $(printf '%s' "$NHP_DATASET_SIGNING_PRIVATE_KEY" | openssl pkey -pubout 2>/dev/null | tr '\n' ' ')" >&2
+else
+  echo "  Reusing existing nhp-dataset manifest signing key from AWS SM" >&2
+  NHP_DATASET_SIGNING_PRIVATE_KEY="$EXISTING_NHP_DATASET_SIGN_PRIV"
+fi
+while IFS= read -r line; do
+  [ -n "$line" ] && printf '::add-mask::%s\n' "$line"
+done <<< "$NHP_DATASET_SIGNING_PRIVATE_KEY"
+
 echo ""
 echo "--- Key summary ---"
 echo "  Server public key (Curve25519): ${NHP_SERVER_PUBLIC_KEY:0:20}..."
@@ -358,6 +411,9 @@ UPDATED_SECRETS=$(echo "$SECRETS_JSON" | jq \
   --arg dsk "$DEMOAPP_SESSION_KEY" \
   --arg scp "$STATS_COLLECTOR_SSH_PRIVATE_KEY" \
   --arg scq "$STATS_COLLECTOR_SSH_PUBLIC_KEY" \
+  --arg ndp "$NHP_DATASET_DEPLOY_PRIVATE_KEY" \
+  --arg ndq "$NHP_DATASET_DEPLOY_PUBLIC_KEY" \
+  --arg nds "$NHP_DATASET_SIGNING_PRIVATE_KEY" \
   '. + {
     nhp_server_private_key: $sk,
     nhp_server_public_key: $sp,
@@ -374,7 +430,10 @@ UPDATED_SECRETS=$(echo "$SECRETS_JSON" | jq \
     demoapp_key_envelope_key: $dek,
     demoapp_session_key: $dsk,
     stats_collector_ssh_private_key: $scp,
-    stats_collector_ssh_public_key: $scq
+    stats_collector_ssh_public_key: $scq,
+    nhp_dataset_deploy_private_key: $ndp,
+    nhp_dataset_deploy_public_key: $ndq,
+    nhp_dataset_signing_private_key: $nds
   }')
 
 aws secretsmanager put-secret-value \

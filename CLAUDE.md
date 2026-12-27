@@ -972,9 +972,48 @@ this is what makes that true. A second unit on the relay —
 `Persistent=true`, i.e. after the collector's 00:20 tick) — takes every
 **completed UTC day** in the raw cache (`~/xdpstats/raw/server/*.log.gz`),
 sanitizes it and commits it to `data/opennhp/YYYY/MM/` as
-`YYYY-MM-DD.jsonl.gz` + `YYYY-MM-DD.manifest.json` (+ `.sig` when a signing
-key is configured). It is a separate unit on purpose: a publishing failure
-must not stop the site from being rebuilt.
+`YYYY-MM-DD.jsonl.gz` + `YYYY-MM-DD.manifest.json`. It is a separate unit on
+purpose: a publishing failure must not stop the site from being rebuilt.
+
+**`<day>.jsonl.gz` is JSON Lines — one JSON object per line, every value a
+string** (`{"time":"00:00:01","component":"nhp-server","event":"DROP",
+"REASON":"TCP_SYN_SCAN","SRC":"198.51.100.77","LEN":"60",…}`; `time`,
+`component` and `event` are the line's first three fields, every other key is
+one whitelisted `KEY=VALUE` token in the order the daemon wrote it, and the
+budget line's positional marker becomes `marker`). The name is fixed by
+nhp-dataset's v1.0 manifest schema (`files[0].name` must match
+`^\d{4}-\d{2}-\d{2}\.jsonl\.gz$`), so the content is what has to be JSON:
+an earlier build wrote plain space-separated log lines into a file called
+`.jsonl.gz`, which every consumer would read as JSON Lines and fail on. The
+encoder and the strict decoder are `encodeRecord` / `decodeRecord`
+(`export_record.go`); the decoder refuses a plain log line, a duplicate key, a
+non-string value, anything after the object, a missing field, an unknown tag
+and a `marker` anywhere but on a STAT budget record, and it is what both the
+independent second pass and the re-export path read a published file through.
+`record_unit` stays `log_line`, which is the schema's const and what its
+validator counts (non-blank lines). This is `sanitization v3`.
+
+**Full source addresses are published, and that needs a recorded decision.**
+This reverses the repository's default — the site masks addresses, `raw/` is
+0700 because it is the only place full addresses exist, and `facts/` is kept
+out of the web root because a hash of an IPv4 address is reversible — so
+`deploy-xdpstats` refuses to enable the timer for the first time unless the
+`dataset_privacy_signoff` input carries a reference (URL or issue/PR
+reference) to the maintainers' recorded decision to publish them; the
+reference is written to `~/xdpstats/publisher.privacy-approved` on the relay
+and to the run summary. A relay whose timer was enabled before the gate
+existed gets a `::warning::` instead — the deploy cannot retroactively gate
+it. The user-facing statement of what is published, the limits on reading an
+address (shared, reassigned, spoofed, not an attacker identity), and how to
+ask for removal is
+[nhp-dataset's PRIVACY.md](https://github.com/OpenNHP/nhp-dataset/blob/main/PRIVACY.md);
+retention is nhp-server 14 days / 256 MiB, the relay's raw cache 90 days, and
+a published day for as long as that repository exists, with removal affecting
+`HEAD` and future exports only (a history purge is a maintainer's manual
+`git filter-repo`). A masked or keyed-hash form was considered and not adopted:
+the dataset's own `PRIVACY.md` and `METHODOLOGY.md` state that cross-day
+correlation and attribution need the full address, and a masked value is not an
+address the exporter's value rules accept.
 
 **Why it is time-critical.** The raw cache is the only copy of the full source
 IPs anywhere, and `xdpstats-collect.sh` prunes it at 90 days while nhp-server
@@ -1000,8 +1039,8 @@ standard library only) applies:
   publishing their addresses and the times they knocked as attack telemetry —
   in a repository whose git history keeps them after a removal — is not
   something the dataset may do. `[NHP-STAT]` PASS aggregates carry counts only
-  and are still exported. This is `sanitization v2`; a day published by an
-  earlier build is redone with `--re-export <day>`;
+  and are still exported; a day published by an earlier build is redone with
+  `--re-export <day>`;
 - a budget line keeps only `EVENT_LOG_BUDGET_EXHAUSTED BYTES=<n>` — the free
   text after it is not something the exporter has read;
 - a line with an unknown tag, an unknown key or a malformed value is counted,
@@ -1011,10 +1050,12 @@ standard library only) applies:
   IPv6, IPv4-mapped, all of it).
 
 Then an **independent** second pass (`validateExported`) re-reads the file on
-disk with only the deny lists in hand: every line must parse, carry the
-constant component id, hold no `DST`, hold no PASS event, hold only
-whitelisted keys with well-formed values, hold no own or removed address in
-any position, and match no `host:` / `re:` / address text rule. Any violation deletes the output,
+disk with only the deny lists in hand: every line must be a JSON record this
+exporter could have written (`decodeRecord`), parse, carry the constant
+component id, hold no `DST`, hold no PASS event, hold only whitelisted keys
+with well-formed values, hold no own or removed address in any position, and
+match no `host:` / `re:` / address text rule — the text rules running over the
+*decoded* fields, so a hostname written as a JSON escape is still scanned. Any violation deletes the output,
 exits **3** and prints only the line number and the rule name — never the
 content. An empty deny list is refused outright.
 
@@ -1048,8 +1089,8 @@ ignored. That also takes the list out of the reach of anyone who can push to
 have been trusted input. A request is honoured for new exports immediately, and
 for a published day with `xdpstats-publish.sh --re-export <day>` — from the raw
 cache when it still has the day, otherwise from the published,
-already-sanitized file (the sanitizer is idempotent, which is what makes that
-safe). **This is a HEAD-level removal**: git history keeps the old blob,
+already-sanitized JSON records (the sanitizer is idempotent, which is what
+makes that safe). **This is a HEAD-level removal**: git history keeps the old blob,
 exactly as `nhp-dataset`'s `PRIVACY.md` says, and a thorough purge is a
 maintainer's manual `git filter-repo`.
 
@@ -1100,9 +1141,29 @@ to `nhp-dataset` and nothing else, 0600 on the relay, with GitHub's host keys
 pinned in `deploy/config-templates/xdpstats/github_known_hosts`
 (`StrictHostKeyChecking=yes`, never TOFU). It cannot produce a Verified
 commit signature, which `nhp-dataset`'s `CONTRIBUTING.md` asks for; the repo
-has no ruleset and `main` is unprotected, and an optional
-`nhp_dataset_signing_private_key` signs the *manifest* if the dataset side
-wants that.
+has no ruleset and `main` is unprotected.
+
+**The deploy key is checked against GitHub on every install that has the
+switch on, and it is not part of `--regenerate`.** `git ls-remote` runs for
+`dataset_publish=keep` too, and a key GitHub does not accept **fails the
+job**: a rotated key whose public half was never registered used to leave a
+green deploy and a relay that could not push, with `OnFailure` unset and the
+days ageing towards the 90-day prune. A keep run with the switch on also emits
+a `::warning::` when the last publish run failed
+(`~/xdpstats/publish.failed` or a failed `xdpstats-publish.service`).
+`regenerate_keys=yes` rotates the NHP, demoapp and stats-collector keys and
+leaves this one alone; `rotate_dataset_key=yes`
+(`generate-nhp-keys.sh --rotate-dataset-key`) is the separate opt-in, and the
+new public half has to be registered on nhp-dataset before the next deploy
+installs the private half.
+
+**No manifest is signed.** `xdplog-report export` has `-sign-key` and
+nhp-dataset can verify a detached ed25519 signature, but nothing passes a
+signing key, none is installed on the relay and none is registered in
+nhp-dataset's `vendors/opennhp/signing-key.pub`, so every manifest is
+published with `"signature": null` (which the dataset accepts).
+`generate-nhp-keys.sh` no longer generates `nhp_dataset_signing_private_key`;
+an old value in `opennhp/demo` is left untouched, unused, and safe to delete.
 
 **Known limits, by design.** `[NHP-STAT]` aggregates still contain the packet
 counts of removed addresses (they cannot be subtracted from a total); the
@@ -1137,9 +1198,8 @@ run (triggered by the `deploy-demo-v2` workflow).
 | `ssh_host_keys` | `infra-demo` workflow on `apply` | CI `known_hosts` for strict host key checking |
 | `stats_collector_ssh_private_key` | `scripts/generate-nhp-keys.sh` (idempotent; ed25519 via `ssh-keygen -t ed25519 -N ""`) | relay host's `~/.ssh/stats_collector_key` (installed by `deploy-xdpstats`); used by `xdpstats-collect.sh` to pull from nhp-server |
 | `stats_collector_ssh_public_key` | same | nhp-server's `~ec2-user/.ssh/authorized_keys` (appended by `deploy-server` with `command=…/nhp-xdplog-export.sh`,no-*); verified to match the private half before install |
-| `nhp_dataset_deploy_private_key` | `scripts/generate-nhp-keys.sh` (idempotent; ed25519 via `ssh-keygen -t ed25519 -N ""`) | relay host's `~/.ssh/nhp_dataset_key` (installed by `deploy-xdpstats`); pushes sanitized XDP logs to `OpenNHP/nhp-dataset` |
-| `nhp_dataset_deploy_public_key` | same | registered **by hand** on `OpenNHP/nhp-dataset` as a deploy key with write access (see `terraform/demo/RUNBOOK.md`); verified to match the private half before install |
-| `nhp_dataset_signing_private_key` | same (idempotent; PKCS#8 PEM ed25519 via `openssl genpkey -algorithm ed25519`) | optional `-sign-key` for `xdplog-report export`; its public half belongs in `nhp-dataset`'s `vendors/opennhp/signing-key.pub`. Unsigned manifests (`signature: null`) are accepted, so this is optional |
+| `nhp_dataset_deploy_private_key` | `scripts/generate-nhp-keys.sh` (idempotent; ed25519 via `ssh-keygen -t ed25519 -N ""`; **not** rotated by `--regenerate`, only by `--rotate-dataset-key`) | relay host's `~/.ssh/nhp_dataset_key` (installed by `deploy-xdpstats`); pushes sanitized XDP logs to `OpenNHP/nhp-dataset` |
+| `nhp_dataset_deploy_public_key` | same | registered **by hand** on `OpenNHP/nhp-dataset` as a deploy key with write access (see `terraform/demo/RUNBOOK.md`); verified to match the private half before install, and verified against GitHub (`git ls-remote`) on every install that has publishing on |
 
 > Cluster 2 has been decommissioned. The corresponding fields
 > (`nhp_jsagent2_*`, `nhp_server2_*`, `nhp_ac2_*`) used to be listed here

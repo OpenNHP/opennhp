@@ -2518,6 +2518,12 @@ aws secretsmanager get-secret-value --secret-id opennhp/demo \
 Add that public key on `OpenNHP/nhp-dataset` under **Settings → Deploy keys**
 with **Allow write** checked. It must be scoped to that repository only.
 
+The deploy job checks the key against GitHub (`git ls-remote`) on **every**
+install that has the publishing switch on — `dataset_publish=keep` included —
+and fails the job when GitHub does not accept it. A key that was rotated or
+deleted without registering its public half therefore turns the next deploy
+red instead of leaving a relay that silently cannot push. See *Key rotation*.
+
 ### First enable, with a human reviewing the first day
 
 Staging a day for review and enabling the timer are two different runs, on
@@ -2529,28 +2535,49 @@ stages a day therefore never enables the timer.
 1. Deploy with `dataset_publish=yes` and `dataset_publish_enable=no` (the
    default). The job installs the publisher, checks that `git ls-remote`
    succeeds with the deploy key (proving it is registered), runs `--stage-only`
-   and leaves the timer disabled. `--stage-only` prints the manifest and the
+   and leaves the timer disabled. It does **not** need the privacy sign-off
+   yet: nothing is published and the timer is off. `--stage-only` prints the manifest and the
    record count and **no sanitized line** — every line carries a full
    third-party source address, and a workflow log is not a review channel. It
    commits nothing and leaves the staged day in
    `/home/ec2-user/xdpstats/export/<day>/`, which a normal publish run wipes.
 2. Read the staged day on the relay:
 
+   The file is JSON Lines — one JSON object per line, every value a string —
+   so `jq` reads it directly:
+
    ```bash
-   # no own address, hostname, instance id or DST token anywhere
+   # no own address, hostname, instance id or DST key anywhere
    zcat /home/ec2-user/xdpstats/export/<day>/<day>.jsonl.gz \
-     | grep -nE '203\.0\.113|opennhp\.org|i-[0-9a-f]{17}|DST=' || echo "clean"
+     | grep -nE '203\.0\.113|opennhp\.org|i-[0-9a-f]{17}|"DST"' || echo "clean"
    # no PASS event anywhere: the knocks of people who legitimately use the
    # demo are never published
-   zcat /home/ec2-user/xdpstats/export/<day>/<day>.jsonl.gz | grep -c 'NHP-PASS'
+   zcat /home/ec2-user/xdpstats/export/<day>/<day>.jsonl.gz | grep -c '"event":"PASS"'
+   # every line is one JSON object (the .jsonl.gz name promises JSON Lines)
+   zcat /home/ec2-user/xdpstats/export/<day>/<day>.jsonl.gz | jq -c . | head -5
    # third-party source addresses survived verbatim
-   zcat /home/ec2-user/xdpstats/export/<day>/<day>.jsonl.gz | head -5
+   zcat /home/ec2-user/xdpstats/export/<day>/<day>.jsonl.gz | jq -r 'select(.SRC) | .SRC' | head -5
    ```
 
-3. Deploy with `dataset_publish=yes` **and** `dataset_publish_enable=yes`.
-   The job refuses unless `xdpstats-publish.sh --staged-day` succeeds, which
-   it does only when a *previous* run staged a day on this host and that file
-   still validates against the current deny and removal lists. A replaced
+3. **Record the decision to publish full source addresses.** The publisher
+   pushes full third-party source addresses with per-second timestamps and
+   ports into a public repository — the opposite of this repository's default
+   (the stats site masks addresses, and `raw/` and `facts/` are kept out of the
+   web root because a full address is personal data in some jurisdictions). The
+   maintainers' decision to do that has to be on record (on the PR that
+   introduced the publisher, or with whoever owns privacy and legal) **before
+   the timer is enabled anywhere**. `nhp-dataset`'s
+   [PRIVACY.md](https://github.com/OpenNHP/nhp-dataset/blob/main/PRIVACY.md)
+   is the user-facing statement: what is published, the limits on reading an
+   address, and how to ask for removal.
+
+4. Deploy with `dataset_publish=yes`, `dataset_publish_enable=yes` **and**
+   `dataset_privacy_signoff=<reference to that decision>` (a URL or an
+   issue/PR reference). The job refuses an empty value, writes the reference
+   to `/home/ec2-user/xdpstats/publisher.privacy-approved` on the relay and to
+   the run summary, and refuses unless `xdpstats-publish.sh --staged-day`
+   succeeds, which it does only when a *previous* run staged a day on this host
+   and that file still validates against the current deny and removal lists. A replaced
    relay, an `export/` directory wiped by a daily run, or a list edited since
    staging all stop here with nothing enabled. Only then does the job enable
    `xdpstats-publish.timer` and write
@@ -2567,7 +2594,15 @@ re-staging and re-reviewing forever. A relay found with the switch on and the
 timer enabled but no marker (enabled before the marker existed) is adopted the
 same way. `dataset_publish=keep`, the **default**, goes further and changes
 nothing at all: a config change or a binary deploy must not turn publishing
-off, and nothing reports it if it does (`OnFailure` is deliberately unset).
+off. Two things it *does* do when the switch is on, both read-only: it runs
+`git ls-remote` with the relay's deploy key and **fails the job** when GitHub
+does not accept it (a rotated or deleted key used to leave a green deploy and
+a relay that could not push), and it emits a `::warning::` when the last
+publish run failed (`~/xdpstats/publish.failed` or a failed
+`xdpstats-publish.service`), because `OnFailure` is deliberately unset and
+nothing else watches the unit. A relay that has the timer enabled but no
+`publisher.privacy-approved` (enabled before the sign-off gate existed) gets a
+warning saying so; the deploy cannot retroactively gate it.
 
 ### Backfill the cache
 
@@ -2595,6 +2630,13 @@ cat >>/home/ec2-user/xdpstats/removals.txt <<'EOF'
 EOF
 ```
 
+Retention, in one place: nhp-server keeps its own per-packet log for 14 days
+(256 MiB), the relay's raw cache (`~/xdpstats/raw/`, 0700, the only place full
+unmasked source addresses exist outside the dataset) is pruned at 90 days, and
+a published day stays in `nhp-dataset` for as long as that repository exists.
+A removal request changes what is in `HEAD` and what future exports contain;
+it does not rewrite history.
+
 New exports honour it immediately. For a day already published:
 
 ```bash
@@ -2621,15 +2663,44 @@ it out of reach of anyone who can push to `nhp-dataset`'s unprotected `main`.
 
 ### Key rotation
 
-1. Generate a new pair (`generate-nhp-keys.sh --regenerate` rotates the deploy
-   key; note this also rotates every NHP key, so prefer editing
-   `nhp_dataset_deploy_*` in `opennhp/demo` directly if that is not wanted).
-2. Add the new public key on nhp-dataset, deploy with `dataset_publish=yes`
-   (the deploy re-installs `~/.ssh/nhp_dataset_key`; on a relay that has
-   already been reviewed it simply leaves publishing running), then delete the
-   old deploy key on nhp-dataset. On a relay that has **not** been reviewed
-   yet, the deploy stages a day and leaves the timer disabled; deploy again
-   with `dataset_publish_enable=yes` after reviewing it.
+The dataset deploy key is **not** part of `--regenerate`: `regenerate_keys=yes`
+rotates the NHP, demoapp and stats-collector keys and leaves this one alone, so
+a key rotation cannot stop publishing as a side effect. Rotating it is its own
+opt-in, `rotate_dataset_key=yes` on the workflow (`--rotate-dataset-key` on
+`scripts/generate-nhp-keys.sh`).
+
+1. Deploy with `rotate_dataset_key=yes` (any `dataset_publish` value; `keep` is
+   enough). The `configure` job writes the new pair to `opennhp/demo` and
+   prints the public half in the job log.
+2. **Before the next deploy**, add that public key on `OpenNHP/nhp-dataset`
+   under Settings → Deploy keys with **Allow write**. The next deploy installs
+   the new private half on the relay; until the public half is registered,
+   `git ls-remote` fails and the deploy job goes red on a relay that has
+   publishing on (it does not install and walk away from a key GitHub rejects).
+3. Deploy again. On a relay that has already been reviewed, the deploy
+   re-installs `~/.ssh/nhp_dataset_key`, checks it against GitHub and leaves
+   publishing running. On a relay that has **not** been reviewed yet it stages
+   a day and leaves the timer disabled; deploy again with
+   `dataset_publish_enable=yes` and the sign-off after reviewing it.
+4. Delete the old deploy key on nhp-dataset.
+
+If a deploy already installed a key GitHub does not accept, publishing is
+stopped until step 2 is done: either register the new public half, or put the
+previous pair back into `nhp_dataset_deploy_private_key` /
+`nhp_dataset_deploy_public_key` in `opennhp/demo` and deploy again.
+
+### Manifest signing (not configured)
+
+Nothing signs the manifests. `xdplog-report export` has `-sign-key` and
+nhp-dataset can verify a detached ed25519 signature, but no signing key is
+generated (`scripts/generate-nhp-keys.sh` no longer creates
+`nhp_dataset_signing_private_key`), none is installed on the relay and none is
+registered in nhp-dataset's `vendors/opennhp/signing-key.pub`, so every
+manifest is published with `"signature": null`, which the dataset accepts.
+An old `nhp_dataset_signing_private_key` left in `opennhp/demo` is untouched
+and unused; it is safe to delete. Do not turn signing on by hand until a key
+is registered in nhp-dataset — an unverifiable signature makes the dataset's
+own validator reject the day.
 
 ### When a run fails
 
@@ -2661,9 +2732,12 @@ causes:
 - **push rejected three times** — the dataset's aggregate bot won every race.
   The next run is idempotent; re-run the unit.
 - **`ls-remote` fails in the deploy** — the deploy key is not registered on
-  nhp-dataset, or GitHub rotated a host key (refresh
+  nhp-dataset (most often a rotated key whose public half was never added), or
+  GitHub rotated a host key (refresh
   `deploy/config-templates/xdpstats/github_known_hosts` from
-  `https://api.github.com/meta`).
+  `https://api.github.com/meta`). The deploy job fails on this for every
+  install that has the publishing switch on, including `dataset_publish=keep`;
+  see *Key rotation*.
 - **compressed size exceeds 50 MiB** — the per-packet budget on the server was
   raised or the day was pathological. Do not raise `-max-bytes` blindly: a
   GitHub release asset or LFS is the fallback, and that is a dataset-side

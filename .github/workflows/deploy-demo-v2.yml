@@ -37,15 +37,16 @@ on:
           - 'yes'
         default: 'no'
       dataset_publish:
-        description: 'Install the nhp-dataset publisher and stage a day for review; no = install only, timer disabled'
+        description: 'nhp-dataset publisher: keep = leave the relay publishing state exactly as it is (default; a routine deploy must not turn publishing off), yes = install and make sure publishing is on, disable = stop publishing'
         required: false
         type: choice
         options:
-          - 'no'
+          - 'keep'
           - 'yes'
-        default: 'no'
+          - 'disable'
+        default: 'keep'
       dataset_publish_enable:
-        description: 'Enable the nhp-dataset publisher timer (needs dataset_publish=yes and a day staged by an earlier run); keep it no until the staged day has been reviewed'
+        description: 'First enable only (needs dataset_publish=yes and a day staged by an earlier run): keep it no until the staged day has been reviewed. Ignored once a day has been reviewed on this relay.'
         required: false
         type: choice
         options:
@@ -4368,8 +4369,14 @@ jobs:
           scp $SSH_OPTS repo/deploy/scripts/xdpstats-publish.service $TARGET:/tmp/xdpstats-publish.service
           scp $SSH_OPTS repo/deploy/scripts/xdpstats-publish.timer   $TARGET:/tmp/xdpstats-publish.timer
 
-          PUBLISH=0
-          if [ "$DATASET_PUBLISH" = "yes" ]; then PUBLISH=1; fi
+          # PUBLISH is the value written into /etc/nhp-xdpstats-dataset, or
+          # "keep" to leave that file exactly as it is.
+          case "$DATASET_PUBLISH" in
+            yes)     PUBLISH=1 ;;
+            disable) PUBLISH=0 ;;
+            keep)    PUBLISH=keep ;;
+            *) echo "ERROR: unknown dataset_publish value '$DATASET_PUBLISH'" >&2; exit 1 ;;
+          esac
 
           ssh $SSH_OPTS $TARGET \
             "set -e; \
@@ -4380,20 +4387,79 @@ jobs:
              install -m 0750 /tmp/xdpstats-publish.sh $REMOTE_DIR/xdpstats-publish.sh; \
              sudo install -m 0644 /tmp/xdpstats-publish.service /etc/systemd/system/xdpstats-publish.service; \
              sudo install -m 0644 /tmp/xdpstats-publish.timer   /etc/systemd/system/xdpstats-publish.timer; \
-             printf 'XDPSTATS_DATASET_PUBLISH=%s\n' '$PUBLISH' | sudo tee /etc/nhp-xdpstats-dataset >/dev/null; \
+             if [ '$PUBLISH' != keep ]; then \
+               printf 'XDPSTATS_DATASET_PUBLISH=%s\n' '$PUBLISH' | sudo tee /etc/nhp-xdpstats-dataset >/dev/null; \
+             elif [ ! -f /etc/nhp-xdpstats-dataset ]; then \
+               printf 'XDPSTATS_DATASET_PUBLISH=0\n' | sudo tee /etc/nhp-xdpstats-dataset >/dev/null; \
+             fi; \
              sudo systemctl daemon-reload; \
              rm -f /tmp/nhp_dataset_key /tmp/known_hosts_dataset /tmp/deny.txt \
                    /tmp/xdpstats-publish.sh \
                    /tmp/xdpstats-publish.service /tmp/xdpstats-publish.timer"
 
-          if [ "$PUBLISH" != "1" ]; then
-            # Installed but inert. Make sure a previous enable does not survive
-            # an operator turning the input back off.
-            ssh $SSH_OPTS $TARGET "sudo systemctl disable --now xdpstats-publish.timer || true"
-            echo "dataset publishing is off; the timer is disabled."
-            if [ "$DATASET_PUBLISH_ENABLE" = "yes" ]; then
-              echo "note: dataset_publish_enable=yes has no effect while dataset_publish=no."
+          # What the relay is actually doing right now: the switch in
+          # /etc/nhp-xdpstats-dataset, whether the timer is enabled, and whether
+          # a first day has already been reviewed and approved on this host
+          # (the durable marker the first-enable gates below leave behind).
+          STATE="$(ssh $SSH_OPTS $TARGET 'set -e
+          sw=0
+          if [ -r /etc/nhp-xdpstats-dataset ]; then
+            sw=$(sed -n "s/^XDPSTATS_DATASET_PUBLISH=//p" /etc/nhp-xdpstats-dataset | tail -1)
+          fi
+          case "$sw" in 0|1) ;; *) sw=0 ;; esac
+          en=no
+          if systemctl is-enabled --quiet xdpstats-publish.timer 2>/dev/null; then en=yes; fi
+          rv=no
+          if [ -f "$HOME/xdpstats/publisher.reviewed" ]; then rv=yes; fi
+          printf "%s %s %s\n" "$sw" "$en" "$rv"')"
+          SWITCH="$(printf '%s' "$STATE" | cut -d' ' -f1)"
+          ENABLED="$(printf '%s' "$STATE" | cut -d' ' -f2)"
+          REVIEWED="$(printf '%s' "$STATE" | cut -d' ' -f3)"
+          echo "dataset publisher state before this step: switch=$SWITCH timer_enabled=$ENABLED first_day_reviewed=$REVIEWED"
+
+          mark_reviewed() {
+            ssh $SSH_OPTS $TARGET "umask 077; \
+              printf '%s first day reviewed; publisher timer enabled by deploy-demo-v2\n' \
+                \"\$(date -u +%Y-%m-%dT%H:%M:%SZ)\" > $REMOTE_DIR/publisher.reviewed"
+          }
+
+          if [ "$DATASET_PUBLISH" = "keep" ]; then
+            # A deploy that does not mention publishing must not change it: a
+            # config change or a binary deploy used to disable the timer here,
+            # and re-enabling cost a stage deploy plus an enable deploy because
+            # the first daily run had already wiped export/.
+            if [ "$SWITCH" = 1 ] && [ "$ENABLED" = yes ] && [ "$REVIEWED" = no ]; then
+              # Nothing but a reviewed first day enables that timer with that
+              # switch, so a relay in this state has already been through the
+              # gate; record it so a later dataset_publish=yes run does not ask
+              # for a staged day the daily run has since wiped.
+              mark_reviewed
+              echo "note: publishing is on and the timer is enabled; recording the first-day review marker."
             fi
+            echo "dataset_publish=keep: the relay's publishing state is left as it is (switch=$SWITCH, timer_enabled=$ENABLED)."
+            if [ "$DATASET_PUBLISH_ENABLE" = "yes" ]; then
+              echo "note: dataset_publish_enable=yes has no effect while dataset_publish=keep; use dataset_publish=yes."
+            fi
+            exit 0
+          fi
+
+          if [ "$DATASET_PUBLISH" = "disable" ]; then
+            # The one way to stop publishing, and it says so on the run.
+            ssh $SSH_OPTS $TARGET "sudo systemctl disable --now xdpstats-publish.timer || true; \
+                                   rm -f $REMOTE_DIR/publisher.reviewed"
+            echo "dataset publishing is off: the switch is 0 and the timer is disabled."
+            exit 0
+          fi
+
+          # dataset_publish=yes from here on.
+          if [ "$REVIEWED" = yes ] || { [ "$SWITCH" = 1 ] && [ "$ENABLED" = yes ]; }; then
+            # Already reviewed and running on this relay. Do not stage a day
+            # again and do not ask for one that the daily run has wiped: the
+            # first-day gate applies once, not on every deploy.
+            [ "$REVIEWED" = yes ] || mark_reviewed
+            ssh $SSH_OPTS $TARGET "sudo systemctl enable --now xdpstats-publish.timer && \
+                                   systemctl list-timers xdpstats-publish.timer --no-pager"
+            echo "the publisher was already reviewed on this relay; it is enabled and left running."
             exit 0
           fi
 
@@ -4420,20 +4486,38 @@ jobs:
             ssh $SSH_OPTS $TARGET "$REMOTE_DIR/xdpstats-publish.sh --stage-only"
             ssh $SSH_OPTS $TARGET "sudo systemctl disable --now xdpstats-publish.timer || true"
             echo "a day is staged for review on the relay; the publisher timer is disabled."
-            echo "review $REMOTE_DIR/export/<day>/ on the relay, then re-run this workflow with dataset_publish_enable=yes."
+            echo "review $REMOTE_DIR/export/<day>/ on the relay, then re-run this workflow with dataset_publish=yes and dataset_publish_enable=yes."
             exit 0
           fi
 
-          # Gate 3: enabling refuses unless a *previous* run staged a day on this
-          # host and that file still validates against the current deny and
-          # removal lists. A replaced relay, a wiped staging directory or a list
-          # that changed since staging all fail here, with nothing enabled.
+          # Gate 3: the first enable refuses unless a *previous* run staged a day
+          # on this host and that file still validates against the current deny
+          # and removal lists. A replaced relay, a wiped staging directory or a
+          # list that changed since staging all fail here, with nothing enabled.
+          # The marker written below is what makes this gate a one-time review
+          # rather than a tax on every later deploy.
           STAGED_DAY="$(ssh $SSH_OPTS $TARGET "$REMOTE_DIR/xdpstats-publish.sh --staged-day")"
           echo "enabling the publisher timer; the day staged for review was $STAGED_DAY"
 
           ssh $SSH_OPTS $TARGET "sudo systemctl enable --now xdpstats-publish.timer && \
                                  systemctl list-timers xdpstats-publish.timer --no-pager"
+          mark_reviewed
           echo "note: the timer is Persistent=true, so its first run fires immediately and publishes every completed day still in the raw cache, not only $STAGED_DAY."
+
+      - name: Stop the nhp-dataset publisher (dataset_publish=disable, no deploy key)
+        # The install step above is skipped when opennhp/demo has no dataset
+        # deploy key, so turning publishing off must not depend on having one.
+        if: github.event.inputs.dataset_publish == 'disable' && steps.dataset_key.outputs.have_key != 'true'
+        env:
+          RELAY_IP: ${{ needs.configure.outputs.relay_public_ip }}
+        run: |
+          set -euo pipefail
+          SSH_OPTS="-i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o BatchMode=yes"
+          TARGET="${{ env.DEPLOY_USER }}@$RELAY_IP"
+          REMOTE_DIR="/home/${{ env.DEPLOY_USER }}/xdpstats"
+          ssh $SSH_OPTS $TARGET "sudo systemctl disable --now xdpstats-publish.timer || true; \
+                                 rm -f $REMOTE_DIR/publisher.reviewed"
+          echo "dataset publishing is off: the timer is disabled (the publisher was never installed from this repo's secrets)."
 
       - name: Install the GeoLite2-City database from S3
         id: geoip_install

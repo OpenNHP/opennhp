@@ -1033,39 +1033,66 @@ cannot turn an identical day into a new commit. Pushes race the dataset's
 `aggregate-data` bot by design, so a rejected push is retried with
 `git pull --rebase` (3 attempts).
 
-**Removals.** `removals.txt` lives in `nhp-dataset` itself (one IP or CIDR per
-line, `#` comments; the path can be pointed at a private file with
-`XDPSTATS_DATASET_REMOVALS`). A request is honoured for new exports
-immediately, and for a published day with
-`xdpstats-publish.sh --re-export <day>` — from the raw cache when it still has
-the day, otherwise from the published, already-sanitized file (the sanitizer
-is idempotent, which is what makes that safe). **This is a HEAD-level
-removal**: git history keeps the old blob, exactly as `nhp-dataset`'s
-`PRIVACY.md` says, and a thorough purge is a maintainer's manual
-`git filter-repo`.
+**Removals are private to the relay, and never read out of the dataset
+repository.** The list is `XDPSTATS_DATASET_REMOVALS` (default
+`~/xdpstats/removals.txt`, 0600, outside the clone; one IP or CIDR per line, `#`
+comments). It used to default to `removals.txt` **inside `nhp-dataset`**, which
+published the requester's own address, permanently, in a repository whose
+history is never purged, labelled as someone who asked to be removed — more
+than the telemetry it was removing. The publisher now **refuses** a removals
+path inside the clone, and refuses to run at all while the clone's own
+`removals.txt` still carries entries (ignoring it would silently stop applying
+requests somebody made); a comment-only in-repo file is merely logged and
+ignored. That also takes the list out of the reach of anyone who can push to
+`nhp-dataset`'s unprotected `main`, where a `re:` rule or `0.0.0.0/0` would
+have been trusted input. A request is honoured for new exports immediately, and
+for a published day with `xdpstats-publish.sh --re-export <day>` — from the raw
+cache when it still has the day, otherwise from the published,
+already-sanitized file (the sanitizer is idempotent, which is what makes that
+safe). **This is a HEAD-level removal**: git history keeps the old blob,
+exactly as `nhp-dataset`'s `PRIVACY.md` says, and a thorough purge is a
+maintainer's manual `git filter-repo`.
 
-**Off by default, and enabling is a second switch.** `XDPSTATS_DATASET_PUBLISH`
-in `/etc/nhp-xdpstats-dataset` gates the run, and `deploy-xdpstats` writes `1`
-only when the workflow's `dataset_publish` input is `yes`; the timer is
-enabled only when `dataset_publish_enable` is `yes` as well. With either at
-`no` the timer is explicitly disabled, so turning an input back off stops
-publishing. `--stage-only` is the one mode that runs with publishing off: it
-sanitizes the most recent finished day, prints the manifest and the record
-count and commits nothing.
+**A routine deploy does not touch publishing.** `XDPSTATS_DATASET_PUBLISH` in
+`/etc/nhp-xdpstats-dataset` gates the run and the timer is a second switch, but
+the workflow's `dataset_publish` input now has three values: **`keep` (the
+default) leaves the relay's switch and timer exactly as they are**, `yes`
+installs and makes sure publishing is on, and **`disable` is the one way to
+stop it** (switch 0, timer disabled, review marker removed). Turning publishing
+off used to be the *default* behaviour of every deploy — both inputs defaulted
+to `no` and the job ran `systemctl disable --now` — with nothing to report it
+(`OnFailure` is deliberately unset), and turning it back on cost two more
+deploys because the first daily run had already wiped `export/`.
+`dataset_publish_enable` now only decides the **first** enable. `--stage-only`
+is the one mode that runs with publishing off: it sanitizes the most recent
+finished day, prints the manifest and the record count and commits nothing.
 
-**Staging a day never enables the timer.** The timer is `Persistent=true`, so
-on a host where it has never run it fires the moment it is enabled and
-publishes every completed day still in the raw cache (up to 90) — not only the
-day that was reviewed. So a deploy with `dataset_publish=yes` and
-`dataset_publish_enable=no` stages the most recent finished day into
-`~/xdpstats/export/<day>/`, prints **no sanitized line** (each carries a full
-third-party source address, and a workflow log is not a review channel) and
-leaves the timer disabled; a later deploy with `dataset_publish_enable=yes`
-refuses unless `xdpstats-publish.sh --staged-day` succeeds, which it does only
-when a previous run staged a day on this host and that file still validates
-against the current deny and removal lists. A normal publish run wipes
-`export/`, which retires the staged day — so the gate is real and an operator
-who has not looked at a staged day cannot enable the timer by accident.
+**Staging a day never enables the timer, and the first-day review happens
+once.** The timer is `Persistent=true`, so on a host where it has never run it
+fires the moment it is enabled and publishes every completed day still in the
+raw cache (up to 90) — not only the day that was reviewed. So a deploy with
+`dataset_publish=yes` and `dataset_publish_enable=no` stages the most recent
+finished day into `~/xdpstats/export/<day>/`, prints **no sanitized line** (each
+carries a full third-party source address, and a workflow log is not a review
+channel) and leaves the timer disabled; a later deploy with
+`dataset_publish_enable=yes` refuses unless `xdpstats-publish.sh --staged-day`
+succeeds, which it does only when a previous run staged a day on this host and
+that file still validates against the current deny and removal lists. A normal
+publish run wipes `export/`, which retires the staged day — so the gate is real
+and an operator who has not looked at a staged day cannot enable the timer by
+accident. Once a day *has* been reviewed, `deploy-xdpstats` writes
+`~/xdpstats/publisher.reviewed`, and from then on `dataset_publish=yes` simply
+leaves the timer enabled: the gate is a one-time review, not a tax on every
+deploy. A relay found with the switch on and the timer enabled but no marker
+(a host enabled before the marker existed) is adopted rather than sent back
+through staging.
+
+**A refusal is per day.** When the exporter refuses one day, that day is not
+published, the refusal is named in `~/xdpstats/publish.failed`, and the run
+carries on with the days after it, exiting non-zero at the end: an old day with
+one unparseable line must not hold every newer, valid day hostage while they
+age towards the 90-day prune. Only an infrastructure failure (git, a missing
+binary or deny list) aborts the whole run.
 
 **Credentials.** A dedicated ed25519 deploy key
 (`nhp_dataset_deploy_private_key/_public_key` in `opennhp/demo`), write access

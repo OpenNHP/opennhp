@@ -2526,8 +2526,8 @@ it fires the moment it is enabled and publishes **every completed day still in
 the raw cache** (up to 90) — not only the day that was reviewed. A deploy that
 stages a day therefore never enables the timer.
 
-1. Deploy with `dataset_publish=yes` and `dataset_publish_enable=no` (both
-   defaults). The job installs the publisher, checks that `git ls-remote`
+1. Deploy with `dataset_publish=yes` and `dataset_publish_enable=no` (the
+   default). The job installs the publisher, checks that `git ls-remote`
    succeeds with the deploy key (proving it is registered), runs `--stage-only`
    and leaves the timer disabled. `--stage-only` prints the manifest and the
    record count and **no sanitized line** — every line carries a full
@@ -2553,10 +2553,21 @@ stages a day therefore never enables the timer.
    still validates against the current deny and removal lists. A replaced
    relay, an `export/` directory wiped by a daily run, or a list edited since
    staging all stop here with nothing enabled. Only then does the job enable
-   `xdpstats-publish.timer`.
+   `xdpstats-publish.timer` and write
+   `/home/ec2-user/xdpstats/publisher.reviewed`.
 
 The first timer run fires immediately and pushes the whole cache; after that
 the daily 01:10 UTC run publishes one day at a time.
+
+**The review happens once.** From the deploy that writes
+`publisher.reviewed` onwards, `dataset_publish=yes` simply leaves the timer
+enabled and does not stage or ask for a staged day again — the first daily run
+wipes `export/`, so asking for a staged day on every deploy would mean
+re-staging and re-reviewing forever. A relay found with the switch on and the
+timer enabled but no marker (enabled before the marker existed) is adopted the
+same way. `dataset_publish=keep`, the **default**, goes further and changes
+nothing at all: a config change or a binary deploy must not turn publishing
+off, and nothing reports it if it does (`OnFailure` is deliberately unset).
 
 ### Backfill the cache
 
@@ -2571,11 +2582,17 @@ already pruned before publishing was enabled.
 
 ### A removal request
 
-`removals.txt` in `nhp-dataset` (one IP or CIDR per line, `#` comments):
+The removal list is **private to the relay**:
+`/home/ec2-user/xdpstats/removals.txt` (0600; one IP or CIDR per line, `#`
+comments; the path can be moved with `XDPSTATS_DATASET_REMOVALS`):
 
-```
+```bash
+ssh ec2-user@<relay>
+umask 077
+cat >>/home/ec2-user/xdpstats/removals.txt <<'EOF'
 192.0.2.7
 198.51.100.128/25
+EOF
 ```
 
 New exports honour it immediately. For a day already published:
@@ -2592,33 +2609,55 @@ says so. A full purge is a maintainer's manual `git filter-repo` + force push,
 never something this pipeline does. `[NHP-STAT]` aggregate lines still contain
 the removed address's packet counts and cannot be subtracted.
 
+**Never record a removal request in `nhp-dataset` itself.** The publisher
+refuses a removals path inside the clone, and refuses to run at all while the
+clone's own `removals.txt` still carries entries: that file used to be the
+default, which committed the requester's address to a public repository whose
+history is never purged, labelled as someone who asked to be removed — more
+than the telemetry it removed. Move any entry that is already in there to the
+private file and delete the in-repo file (a comment-only one is ignored with a
+warning). The list is now trusted input only from the relay, which also keeps
+it out of reach of anyone who can push to `nhp-dataset`'s unprotected `main`.
+
 ### Key rotation
 
 1. Generate a new pair (`generate-nhp-keys.sh --regenerate` rotates the deploy
    key; note this also rotates every NHP key, so prefer editing
    `nhp_dataset_deploy_*` in `opennhp/demo` directly if that is not wanted).
 2. Add the new public key on nhp-dataset, deploy with `dataset_publish=yes`
-   (the deploy re-installs `~/.ssh/nhp_dataset_key` and the `ls-remote` gate
-   proves it works), then delete the old deploy key on nhp-dataset. This
-   stages a day and disables the timer; deploy again with
-   `dataset_publish_enable=yes` to turn publishing back on.
+   (the deploy re-installs `~/.ssh/nhp_dataset_key`; on a relay that has
+   already been reviewed it simply leaves publishing running), then delete the
+   old deploy key on nhp-dataset. On a relay that has **not** been reviewed
+   yet, the deploy stages a day and leaves the timer disabled; deploy again
+   with `dataset_publish_enable=yes` after reviewing it.
 
 ### When a run fails
 
 The unit goes red, `~/xdpstats/publish.log` says why, and
-`~/xdpstats/publish.failed` carries the last error. Nothing was committed:
-the exporter deletes its own output on any refusal. The usual causes:
+`~/xdpstats/publish.failed` carries the last error. Nothing was committed for
+a refused day: the exporter deletes its own output on any refusal. The usual
+causes:
 
-- **`no day is staged for review on this host`** (from `--staged-day`, in a
-  deploy with `dataset_publish_enable=yes`) — nothing has been staged since
-  the last publish run wiped `export/`. The timer is untouched: run the
-  deploy with `dataset_publish_enable=no` to stage a day, review it, then
-  enable.
+- **`no day is staged for review on this host`** (from `--staged-day`, in the
+  first-enable deploy with `dataset_publish_enable=yes`) — nothing has been
+  staged since the last publish run wiped `export/`. The timer is untouched:
+  run the deploy with `dataset_publish_enable=no` to stage a day, review it,
+  then enable. Once `publisher.reviewed` exists this gate is not asked again.
+- **`refused day(s): <day> …`** — one or more days were refused. **This is per
+  day**: the days around them were still published and pushed, and the run
+  exits non-zero so the unit goes red. An old day with one unparseable line
+  does not stop newer days from being published while they age towards the
+  90-day prune. Repair the raw cache (or accept the gap) and re-run; the run
+  is idempotent.
 - **`export of <day> refused`** — the log has a line the exporter does not
   recognise (an unknown tag, key or a malformed value), or a validation rule
   tripped. The refusal names the rule; a new field in a newer daemon build
   needs the exporter's key whitelist extended, and the
   `sanitization vN` string in `exportCollectorVersion` bumped.
+- **`refusing to read the removal list from inside the dataset clone` /
+  `<clone>/removals.txt carries removal requests …`** — see *A removal
+  request*. Nothing is published until the entries are moved to the private
+  list and the in-repo file is deleted.
 - **push rejected three times** — the dataset's aggregate bot won every race.
   The next run is idempotent; re-run the unit.
 - **`ls-remote` fails in the deploy** — the deploy key is not registered on
@@ -2632,9 +2671,13 @@ the exporter deletes its own output on any refusal. The usual causes:
 
 ### Stop publishing
 
-Deploy with `dataset_publish=no` or `dataset_publish_enable=no` (either makes
-the job disable the timer — the switch is explicit on every run, so a deploy
-that does not ask for publishing never leaves it on), or on the relay:
+Deploy with **`dataset_publish=disable`** — the one explicit way to stop it:
+the job writes `XDPSTATS_DATASET_PUBLISH=0`, disables the timer and removes
+`publisher.reviewed`. `dataset_publish=keep` (the default) deliberately does
+**not** stop publishing: a deploy that does not mention publishing must not
+change it, because nothing would report the change and re-enabling used to cost
+two more deploys. `dataset_publish_enable=no` no longer stops anything either;
+it only holds the *first* enable for review. On the relay:
 
 ```bash
 sudo systemctl disable --now xdpstats-publish.timer

@@ -36,11 +36,27 @@
 #                      from the one that staged the day for review.
 #
 # Publishing is off unless /etc/nhp-xdpstats-dataset sets
-# XDPSTATS_DATASET_PUBLISH=1 (installed by deploy-xdpstats only when the
-# workflow's dataset_publish input is "yes"). The timer is a second switch
-# (the workflow's dataset_publish_enable input): staging a day never enables
-# it, because a Persistent=true timer that has never run fires immediately
-# and would publish the whole raw cache seconds after the review output.
+# XDPSTATS_DATASET_PUBLISH=1 (deploy-xdpstats writes it; the workflow's
+# dataset_publish input is "keep" by default, which leaves the relay's
+# publishing state alone, "yes" to make sure it is on, and "disable" to stop
+# it). The timer is a second switch: staging a day never enables it, because a
+# Persistent=true timer that has never run fires immediately and would publish
+# the whole raw cache seconds after the review output.
+#
+# A refusal is per day. When the exporter refuses one day, that day is not
+# published, the refusal is recorded in the publish.failed marker, and the run
+# carries on with the days after it — an old day with one unparseable line
+# must not stop every newer, valid day from being published while those days
+# age towards the raw cache's 90-day prune. The run still exits non-zero.
+# Only an infrastructure failure (git, a missing binary, a missing deny list)
+# aborts the whole run, because the days after it would fail the same way.
+#
+# The removal-request list is private to the relay (XDPSTATS_DATASET_REMOVALS,
+# default ~/xdpstats/removals.txt). It is never read out of the dataset clone:
+# a removal request names an address somebody asked to be left out, and
+# committing it to the public dataset repository — whose history is never
+# purged — would publish the requester's address permanently, labelled as
+# someone who asked to be removed.
 
 set -euo pipefail
 
@@ -53,6 +69,8 @@ LOG_FILE="${XDPSTATS_PUBLISH_LOG:-$XDPSTATS_DIR/publish.log}"
 LOCK_FILE="${XDPSTATS_PUBLISH_LOCK:-$XDPSTATS_DIR/.publish.lock}"
 FAILED_MARKER="${XDPSTATS_PUBLISH_FAILED:-$XDPSTATS_DIR/publish.failed}"
 DENY_FILE="${XDPSTATS_DATASET_DENY:-$XDPSTATS_DIR/deny.txt}"
+# The removal-request list. Private to the relay by default; see the header.
+REMOVALS_FILE="${XDPSTATS_DATASET_REMOVALS:-$XDPSTATS_DIR/removals.txt}"
 REPORT_BIN="${XDPSTATS_REPORT_BIN:-/usr/local/bin/xdplog-report}"
 SSH_KEY="${XDPSTATS_DATASET_KEY:-$HOME/.ssh/nhp_dataset_key}"
 KNOWN_HOSTS="${XDPSTATS_DATASET_KNOWN_HOSTS:-$HOME/.ssh/known_hosts_dataset}"
@@ -104,6 +122,47 @@ fail() {
   exit 1
 }
 
+# refuse_day records a *per-day* refusal: that day is not published, the run
+# carries on with the days after it, and the run as a whole ends non-zero with
+# the marker written. Only the exporter's own refusals go through here (the
+# fail-closed property is per day and stays intact); an infrastructure failure
+# still aborts through fail().
+REFUSED_DAYS=""
+refuse_day() {
+  local day="$1"
+  shift
+  log "error" "$*"
+  REFUSED_DAYS="${REFUSED_DAYS}${day} "
+  return 0
+}
+
+write_failed_marker() {
+  printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" >"$FAILED_MARKER"
+}
+
+# removals_file prints the configured removal-request list path.
+removals_file() { printf '%s' "$REMOVALS_FILE"; }
+
+# check_removals refuses a removal list that lives inside the dataset clone,
+# and refuses to run at all when the clone still carries removal requests of
+# its own: those requests would silently stop being applied, and a removal
+# somebody asked for is not something to drop quietly.
+check_removals() {
+  local p inrepo
+  p="$(removals_file)"
+  case "$p" in
+    "$WORK_DIR"|"$WORK_DIR"/*)
+      fail "refusing to read the removal list from inside the dataset clone ($p): a removal request must stay private; use XDPSTATS_DATASET_REMOVALS or $XDPSTATS_DIR/removals.txt"
+      ;;
+  esac
+  inrepo="$WORK_DIR/removals.txt"
+  [ -e "$inrepo" ] || return 0
+  if grep -qE '^[[:space:]]*[^#[:space:]]' "$inrepo" 2>/dev/null; then
+    fail "$inrepo carries removal requests inside the public dataset clone; move every entry to $(removals_file), delete the in-repo file, then re-run"
+  fi
+  log "warn" "ignoring the comment-only removals.txt in the dataset clone"
+}
+
 mkdir -p "$STAGE_DIR"
 chmod 0700 "$STAGE_DIR"
 touch "$LOG_FILE"
@@ -136,10 +195,10 @@ if [ "$PRINT_STAGED" -eq 1 ]; then
   fi
   # Re-validated against the deny and removal lists as they are now: a list
   # that changed since staging must stop the enable, not be discovered by
-  # tomorrow's run. Same path as removals_file() below, which is not defined
-  # yet at this point.
+  # tomorrow's run.
+  check_removals
   staged_check=(export -check -in "$staged_data" -day "$staged_day" -own "$DENY_FILE" -id "$COMPONENT")
-  staged_removals="${XDPSTATS_DATASET_REMOVALS:-$WORK_DIR/removals.txt}"
+  staged_removals="$(removals_file)"
   if [ -r "$staged_removals" ]; then
     staged_check+=(-removals "$staged_removals")
   fi
@@ -218,16 +277,6 @@ sync_clone() {
   if ! "${GIT[@]}" -C "$WORK_DIR" reset --hard "origin/$BRANCH" >>"$LOG_FILE" 2>&1; then
     fail "reset to origin/$BRANCH failed"
   fi
-}
-
-# remotes_file is the removals list: it lives in the clone (nhp-dataset's own
-# removals.txt) unless a private path is configured.
-removals_file() {
-  if [ -n "${XDPSTATS_DATASET_REMOVALS:-}" ]; then
-    printf '%s' "$XDPSTATS_DATASET_REMOVALS"
-    return
-  fi
-  printf '%s' "$WORK_DIR/removals.txt"
 }
 
 # ---- helpers ----------------------------------------------------------------
@@ -329,7 +378,9 @@ push_with_retry() {
 
 # publish_day sanitizes one day into the staging directory and, unless this is
 # a --stage-only run, commits it to the clone. It never pushes; the caller
-# decides when.
+# decides when. It returns 1 (after recording the refusal) when the exporter
+# refuses that day: the day is not published and the caller carries on with
+# the next one. Anything else that goes wrong aborts the whole run.
 publish_day() {
   local day="$1" input="$2"
   local stage="$STAGE_DIR/$day"
@@ -346,7 +397,8 @@ publish_day() {
   fi
 
   if ! out="$("$REPORT_BIN" export "${args[@]}" 2>>"$LOG_FILE")"; then
-    fail "export of $day refused (nothing staged, nothing committed); see $LOG_FILE"
+    refuse_day "$day" "export of $day refused (nothing staged, nothing committed); see $LOG_FILE"
+    return 1
   fi
   log "info" "staged $day: $out"
 
@@ -392,7 +444,19 @@ publish_day() {
   fi
   if ! "$REPORT_BIN" "${check[@]}" >>"$LOG_FILE" 2>&1; then
     "${GIT[@]}" -C "$WORK_DIR" checkout -- . >>"$LOG_FILE" 2>&1 || true
-    fail "post-copy validation of $day failed; nothing committed"
+    # A copy of a day that is not in HEAD is untracked, so checkout does not
+    # remove it; leaving a file that failed validation inside the clone is
+    # asking for it to be committed by something that adds more than one path.
+    # A file that *is* in HEAD was restored by checkout and must stay.
+    local f
+    for f in "$dest" "$dir/$day.manifest.json" "$dir/$day.sig"; do
+      [ -e "$f" ] || continue
+      if ! "${GIT[@]}" -C "$WORK_DIR" ls-files --error-unmatch -- "${f#"$WORK_DIR"/}" >/dev/null 2>&1; then
+        rm -f "$f"
+      fi
+    done
+    refuse_day "$day" "post-copy validation of $day failed; nothing committed"
+    return 1
   fi
 
   if ! "${GIT[@]}" -C "$WORK_DIR" add -- "${add[@]}" >>"$LOG_FILE" 2>&1; then
@@ -475,6 +539,8 @@ COMMITTED=0
 PUSHED_MONTH=""
 
 sync_clone
+# After the clone exists: an in-repo removals.txt is only visible then.
+check_removals
 
 case "$MODE" in
   daily|backfill) DAYS="$(cached_days)" ;;
@@ -505,12 +571,21 @@ while IFS= read -r day; do
       # already-sanitized file. The sanitizer is idempotent, so this applies
       # the current deny and removal lists to it.
       input="$WORK_DIR/$(data_rel "$day")"
-      [ -r "$input" ] || fail "no raw cache and no published file for $day"
+      if [ ! -r "$input" ]; then
+        # Per day as well: one day whose raw log aged out before it was ever
+        # published must not stop every later day from being redone.
+        refuse_day "$day" "no raw cache and no published file for $day"
+        continue
+      fi
     fi
   else
     input="$(raw_file "$day")"
   fi
-  publish_day "$day" "$input"
+  # A refused day does not stop the run: the days after it are still valid and
+  # still ageing towards the raw cache's 90-day prune.
+  if ! publish_day "$day" "$input"; then
+    continue
+  fi
   maybe_push "$day"
 done <<<"$DAYS"
 
@@ -527,5 +602,16 @@ fi
 if [ "$STAGE_ONLY" -eq 0 ]; then
   rm -rf "${STAGE_DIR:?}"/* 2>/dev/null || true
 fi
+
+# Every valid day has been published by now; a refusal is reported per day, in
+# the marker and in the exit status, without having blocked the days after it.
+if [ -n "$REFUSED_DAYS" ]; then
+  refused_msg="refused day(s): ${REFUSED_DAYS% }; nothing was published for them; see $LOG_FILE"
+  write_failed_marker "$refused_msg"
+  log "error" "$refused_msg"
+  echo "xdpstats-publish: $refused_msg" >&2
+  exit 1
+fi
+
 rm -f "$FAILED_MARKER"
 log "info" "complete: mode=$MODE days=$(printf '%s' "$DAYS" | tr '\n' ' ')"

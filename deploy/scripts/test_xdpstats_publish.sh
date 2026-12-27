@@ -8,9 +8,11 @@
 # It covers the properties the publisher is trusted for:
 #   * a completed day is published exactly once, and a re-run adds no commit;
 #   * today's (still open) log is never published;
-#   * a day whose log the exporter refuses publishes nothing and leaves the
-#     publish.failed marker;
-#   * a removal request removes the address from an already-published day;
+#   * a day whose log the exporter refuses publishes nothing, leaves the
+#     publish.failed marker, and does not stop the days after it;
+#   * a removal request removes the address from an already-published day, and
+#     the removal list is only ever read from a private path, never from the
+#     public dataset clone;
 #   * --backfill covers every completed day in the cache;
 #   * a PASS event never reaches a published file;
 #   * --stage-only prints no sanitized line, keeps the staged day, and
@@ -92,9 +94,11 @@ write_day() {
 }
 
 write_day "$D1"
-write_day "$D2"
-# D3 starts out with a line the exporter must refuse (an unknown key).
-write_day "$D3" "00:00:09 server.opennhp.org [NHP-DROP] REASON=TCP_OTHER SRC=192.0.2.56 PAYLOAD=secret"
+# D2 starts out with a line the exporter must refuse (an unknown key). It is
+# deliberately NOT the newest day: the property under test is that a refused
+# day does not stop the newer, valid days after it.
+write_day "$D2" "00:00:09 server.opennhp.org [NHP-DROP] REASON=TCP_OTHER SRC=192.0.2.56 PAYLOAD=secret"
+write_day "$D3"
 write_day "$TODAY"
 
 run_publish() {
@@ -106,6 +110,7 @@ run_publish() {
   XDPSTATS_PUBLISH_LOCK="$T/.publish.lock" \
   XDPSTATS_PUBLISH_FAILED="$T/publish.failed" \
   XDPSTATS_DATASET_DENY="$T/deny.txt" \
+  XDPSTATS_DATASET_REMOVALS="${TEST_REMOVALS:-$T/removals.txt}" \
   XDPSTATS_DATASET_REMOTE="file://$T/remote.git" \
   XDPSTATS_DATASET_NO_SSH=1 \
   XDPSTATS_REPORT_BIN="$T/xdplog-report" \
@@ -117,19 +122,22 @@ run_publish() {
 commits() { git --git-dir="$T/remote.git" rev-list --count main; }
 published() { git --git-dir="$T/remote.git" ls-tree -r --name-only main -- data/opennhp; }
 
-echo "== a day the exporter refuses publishes nothing =="
+echo "== a day the exporter refuses publishes nothing and blocks nothing else =="
 if run_publish; then
-  fail "the run should have failed on $D3"
+  fail "the run should have exited non-zero on the refused $D2"
 fi
 [ -f "$T/publish.failed" ] || fail "publish.failed marker missing after a refused day"
-if published | grep -q "$D3"; then
-  fail "$D3 was published despite the refusal"
+grep -q "$D2" "$T/publish.failed" || fail "publish.failed does not name the refused day $D2"
+if published | grep -q "$D2"; then
+  fail "$D2 was published despite the refusal"
 fi
-pass "refused day blocks the run and leaves the failure marker"
+published | grep -q "data/opennhp/${D1:0:4}/${D1:5:2}/$D1.jsonl.gz" || fail "$D1 missing: a refused day blocked an older valid day"
+published | grep -q "data/opennhp/${D3:0:4}/${D3:5:2}/$D3.jsonl.gz" || fail "$D3 missing: a refused day blocked a newer valid day"
+pass "refused day published nothing, left the failure marker, and the days around it were published"
 
 echo "== daily run publishes the finished days, not today =="
-# Repair D3 the way an operator would, then run again.
-write_day "$D3"
+# Repair D2 the way an operator would, then run again.
+write_day "$D2"
 run_publish
 published | grep -q "data/opennhp/${D1:0:4}/${D1:5:2}/$D1.jsonl.gz" || fail "$D1 missing"
 published | grep -q "data/opennhp/${D2:0:4}/${D2:5:2}/$D2.jsonl.gz" || fail "$D2 missing"
@@ -161,14 +169,10 @@ fi
 pass "PASS events are dropped from the published day"
 
 echo "== a removal request removes an address from a published day =="
-git clone -q "$T/remote.git" "$T/removal"
-printf '198.51.100.77\n' >>"$T/removal/removals.txt"
-(
-  cd "$T/removal"
-  git add removals.txt
-  git -c user.name=maintainer -c user.email=maintainer@example.invalid commit -q -m "removal request"
-  git push -q origin main
-)
+# The list is private to the relay: it is never read out of the dataset clone,
+# whose history is public and permanent.
+printf '# removal requests, one IP or CIDR per line\n198.51.100.77\n' >"$T/removals.txt"
+chmod 0600 "$T/removals.txt"
 run_publish --re-export "$D1"
 BODY="$(git --git-dir="$T/remote.git" show "main:data/opennhp/${D1:0:4}/${D1:5:2}/$D1.jsonl.gz" | gzip -dc)"
 if printf '%s' "$BODY" | grep -q "198.51.100.77"; then
@@ -209,6 +213,38 @@ if run_publish --staged-day >/dev/null 2>&1; then
   fail "--staged-day succeeded after the staging directory was wiped"
 fi
 pass "--staged-day fails again once a publish run has wiped the staging directory"
+
+echo "== removal requests committed to the public dataset clone are refused =="
+git clone -q "$T/remote.git" "$T/inrepo"
+printf '192.0.2.55\n' >>"$T/inrepo/removals.txt"
+(
+  cd "$T/inrepo"
+  git add removals.txt
+  git -c user.name=maintainer -c user.email=maintainer@example.invalid commit -q -m "in-repo removal request"
+  git push -q origin main
+)
+BEFORE="$(commits)"
+if run_publish; then
+  fail "the publisher ran with removal requests committed to the public dataset clone"
+fi
+[ "$(commits)" = "$BEFORE" ] || fail "the refused run still published something"
+grep -q "removals.txt" "$T/publish.failed" || fail "the refusal was not recorded in the failure marker"
+pass "an in-repo removal list stops the run before anything is published"
+
+echo "== a removals path inside the clone is refused =="
+# Back to a clone whose own removals.txt carries nothing but a comment.
+(
+  cd "$T/inrepo"
+  git rm -q removals.txt
+  printf '# removal requests, one IP or CIDR per line\n' >removals.txt
+  git add removals.txt
+  git -c user.name=maintainer -c user.email=maintainer@example.invalid commit -q -m "restore comment-only removals.txt"
+  git push -q origin main
+)
+if TEST_REMOVALS="$T/dataset/removals.txt" run_publish; then
+  fail "the publisher read a removal list from inside the dataset clone"
+fi
+pass "a removal list inside the clone is refused even when configured explicitly"
 
 echo
 echo "all xdpstats-publish tests passed"

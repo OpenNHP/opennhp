@@ -24,7 +24,7 @@ import (
 // exportCollectorVersion names the sanitization rules the file was produced
 // with. Bump the "sanitization vN" part whenever a rule changes, so a reader
 // can tell which transformations a given file went through.
-const exportCollectorVersion = "xdplog-report export; sanitization v2"
+const exportCollectorVersion = "xdplog-report export; sanitization v3"
 
 // exitValidation is the exit code for a fail-closed refusal: the output was
 // deleted and nothing must be uploaded. It is distinct from 1 (a usage or I/O
@@ -112,9 +112,10 @@ func nhpTag(f string) (string, bool) {
 
 // isBudgetLine reports whether a STAT line is the per-packet budget marker.
 // parseLine recognizes it positionally (f[3]), so the marker token has to
-// survive sanitization as a single token in the same place.
+// survive sanitization as a single token in the same place (in a published
+// record it becomes the "marker" key).
 func isBudgetLine(tag string, f []string) bool {
-	return tag == "STAT" && len(f) > 3 && f[3] == "EVENT_LOG_BUDGET_EXHAUSTED"
+	return tag == "STAT" && len(f) > 3 && f[3] == budgetMarker
 }
 
 // budgetToken keeps only "BYTES=<n>" from the budget line's first value token.
@@ -326,6 +327,7 @@ func publicKeyPEM(key ed25519.PrivateKey) ([]byte, error) {
 // writeGzip writes deterministic gzip output: no name, no timestamp, a fixed
 // OS byte and a fixed compression level, so the same input always produces the
 // same bytes (which is what makes a re-export a no-op instead of a new commit).
+// lines are published records: one JSON object per line (encodeRecord).
 func writeGzip(path string, lines []string) (int64, string, error) {
 	var buf strings.Builder
 	for _, l := range lines {
@@ -548,12 +550,21 @@ func redactionNotes(id string, c exportCounts) []string {
 		fmt.Sprintf("%d line(s) dropped: source address is one of our own", c.own),
 		fmt.Sprintf("%d line(s) dropped: source address is on the removal list", c.removal),
 		"free text after EVENT_LOG_BUDGET_EXHAUSTED BYTES=<n> removed",
+		"each record is one JSON object per line; every value is a string",
+		"source addresses are NOT redacted: full IPv4 and IPv6 source addresses are published (see nhp-dataset PRIVACY.md)",
 	}
 }
 
-// sanitizeFile reads a log file and returns the sanitized lines plus the
-// accounting. An I/O or over-long-line failure is an error, not a silent
-// truncation.
+// sanitizeFile reads a log file and returns the sanitized records (one JSON
+// object per line) plus the accounting. An I/O or over-long-line failure is an
+// error, not a silent truncation.
+//
+// The input is either the daemon's raw log or an already-published file — the
+// re-export path falls back to the published day once the raw cache has aged
+// out. A line that starts with "{" can only be a published record (a log line
+// starts with a clock), so it is decoded and run through the same rules; one
+// that does not decode is counted as unparsed, which under -strict refuses the
+// day.
 func sanitizeFile(path string, s *sanitizer) ([]string, exportCounts, error) {
 	var c exportCounts
 	rc, err := openLog(path)
@@ -570,15 +581,28 @@ func sanitizeFile(path string, s *sanitizer) ([]string, exportCounts, error) {
 		if line == "" {
 			continue
 		}
+		fields := strings.Fields(line)
+		if strings.HasPrefix(line, "{") {
+			var rule string
+			if fields, rule = decodeRecord(line); rule != "" {
+				c.in++
+				c.unparsed++
+				continue
+			}
+		}
 		c.in++
-		out, drop, err := s.line(strings.Fields(line))
+		out, drop, err := s.line(fields)
 		if err != nil {
 			return nil, c, err
 		}
 		switch drop {
 		case "":
+			rec, err := encodeRecord(out)
+			if err != nil {
+				return nil, c, err
+			}
 			c.out++
-			lines = append(lines, strings.Join(out, " "))
+			lines = append(lines, rec)
 		case "own":
 			c.own++
 		case "removal":
@@ -595,10 +619,19 @@ func sanitizeFile(path string, s *sanitizer) ([]string, exportCounts, error) {
 	return lines, c, nil
 }
 
-// dayFlags derives the manifest coverage/flags from the sanitized lines.
+// dayFlags derives the manifest coverage/flags from the published records.
 func dayFlags(lines []string, day string) ([]string, string, error) {
+	var text strings.Builder
+	for _, l := range lines {
+		t, rule := recordText(l)
+		if rule != "" {
+			return nil, "", validationError("a published record does not decode (%s); refusing to publish the day", rule)
+		}
+		text.WriteString(t)
+		text.WriteByte('\n')
+	}
 	an := NewAnalyzer("", "")
-	if err := an.Consume(strings.NewReader(strings.Join(lines, "\n")+"\n"), day); err != nil {
+	if err := an.Consume(strings.NewReader(text.String()), day); err != nil {
 		return nil, "", err
 	}
 	rep := an.Build(1, nil, false)

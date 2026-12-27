@@ -21,8 +21,9 @@ import (
 //
 // The checks, in order of how much they would have cost us:
 //
-//  1. every line parses, its component id is the constant and it is not a
-//     PASS event (none is ever exported);
+//  1. every line is one JSON object record (decodeRecord), it parses, its
+//     component id is the constant and it is not a PASS event (none is ever
+//     exported);
 //  2. every token is a known key of that tag with a well-formed value, and no
 //     DST token survived;
 //  3. no address token falls in the own or removal set;
@@ -55,7 +56,12 @@ func validateExported(path, id string, own, removal *denySet) error {
 
 // validateLine returns the violated rule name, if any.
 func validateLine(line, id string, own, removal *denySet) (string, bool) {
-	f := strings.Fields(line)
+	// The file is JSON Lines: a line that is not a record this exporter could
+	// have written is refused before anything else is looked at.
+	f, rule := decodeRecord(line)
+	if rule != "" {
+		return rule, false
+	}
 	if len(f) < 3 || !parseClock(f[0]) {
 		return "unparsed", false
 	}
@@ -72,7 +78,8 @@ func validateLine(line, id string, own, removal *denySet) (string, bool) {
 	if tag == "PASS" {
 		return "pass-event", false
 	}
-	if _, err := parseLine(line); err != nil {
+	text := strings.Join(f, " ")
+	if _, err := parseLine(text); err != nil {
 		return "unparseable", false
 	}
 
@@ -118,10 +125,12 @@ func validateLine(line, id string, own, removal *denySet) (string, bool) {
 		}
 	}
 
-	if rule := own.textViolation(line); rule != "" {
+	// The text rules run over the decoded fields, so an address or a hostname
+	// hidden behind a JSON escape is scanned as the text it decodes to.
+	if rule := own.textViolation(text); rule != "" {
 		return "own-" + rule, false
 	}
-	if rule := removal.textViolation(line); rule != "" {
+	if rule := removal.textViolation(text); rule != "" {
 		return "removal-" + rule, false
 	}
 	return "", true

@@ -15,6 +15,8 @@
 #     public dataset clone;
 #   * --backfill covers every completed day in the cache;
 #   * a PASS event never reaches a published file;
+#   * every published line is one JSON object (the .jsonl.gz name promises
+#     JSON Lines, and the exporter's own second pass refuses anything else);
 #   * --stage-only prints no sanitized line, keeps the staged day, and
 #     --staged-day answers only while one is staged.
 #
@@ -156,14 +158,24 @@ pass "second run added no commits"
 
 echo "== the published file keeps third-party sources and no own address =="
 BODY="$(git --git-dir="$T/remote.git" show "main:data/opennhp/${D1:0:4}/${D1:5:2}/$D1.jsonl.gz" | gzip -dc)"
-printf '%s' "$BODY" | grep -q "SRC=198.51.100.77" || fail "third-party source address was lost"
-if printf '%s' "$BODY" | grep -qE "203\.0\.113\.10|opennhp\.org|DST="; then
+printf '%s' "$BODY" | grep -q '"SRC":"198.51.100.77"' || fail "third-party source address was lost"
+if printf '%s' "$BODY" | grep -qE "203\.0\.113\.10|opennhp\.org|\"DST\""; then
   fail "own address, hostname or DST survived into the published file"
 fi
 pass "source addresses kept verbatim, own identifiers gone"
 
+echo "== every published line is one JSON object =="
+TOTAL_LINES="$(printf '%s\n' "$BODY" | grep -c .)"
+NOT_JSON="$(printf '%s\n' "$BODY" | grep -cvE '^\{.*\}$' || true)"
+[ "$TOTAL_LINES" -gt 0 ] || fail "the published day has no lines"
+[ "$NOT_JSON" = 0 ] || fail "$NOT_JSON of $TOTAL_LINES published lines are not JSON objects"
+printf '%s\n' "$BODY" | grep -q '"time":"00:00:01"' || fail "a published record has no time"
+printf '%s\n' "$BODY" | grep -q '"component":"nhp-server"' || fail "a published record has no component"
+printf '%s\n' "$BODY" | grep -q '"event":"DROP"' || fail "a published record has no event"
+pass "the .jsonl.gz file holds JSON Lines"
+
 echo "== a PASS event is never published =="
-if printf '%s' "$BODY" | grep -qE 'NHP-PASS|SRC=192\.0\.2\.99'; then
+if printf '%s' "$BODY" | grep -qE '"event":"PASS"|"SRC":"192\.0\.2\.99"'; then
   fail "a PASS event (or its source address) reached the published file"
 fi
 pass "PASS events are dropped from the published day"
@@ -178,7 +190,7 @@ BODY="$(git --git-dir="$T/remote.git" show "main:data/opennhp/${D1:0:4}/${D1:5:2
 if printf '%s' "$BODY" | grep -q "198.51.100.77"; then
   fail "the removed address is still in the published day"
 fi
-printf '%s' "$BODY" | grep -q "SRC=192.0.2.55" || fail "re-export dropped an unrelated line"
+printf '%s' "$BODY" | grep -q '"SRC":"192.0.2.55"' || fail "re-export dropped an unrelated line"
 pass "re-export removed the address and kept the rest"
 
 echo "== backfill covers every completed day in the cache =="
@@ -198,7 +210,7 @@ pass "--staged-day fails when no day has been staged"
 
 echo "== --stage-only prints no sanitized line and keeps the staged day =="
 STAGE_OUT="$(run_publish --stage-only)"
-if printf '%s' "$STAGE_OUT" | grep -qE 'SRC=|NHP-DROP|NHP-PASS'; then
+if printf '%s' "$STAGE_OUT" | grep -qE '"SRC"|"event":"DROP"|"event":"PASS"'; then
   fail "--stage-only printed sanitized lines (they carry third-party source addresses)"
 fi
 printf '%s' "$STAGE_OUT" | grep -q "manifest" || fail "--stage-only did not print the manifest"

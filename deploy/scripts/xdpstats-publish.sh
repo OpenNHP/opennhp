@@ -16,6 +16,13 @@
 # re-validates the file on disk against the deny lists before anything is
 # copied into the clone. A refusal there is final: nothing is committed.
 #
+# A published day is `<day>.jsonl.gz`: one JSON object per line, every value a
+# string (`{"time":"00:00:01","component":"nhp-server","event":"DROP",
+# "REASON":"TCP_SYN_SCAN","SRC":"198.51.100.77",...}`). That is what the file
+# name promises and what nhp-dataset's v1.0 schema names
+# (`files[0].name` must be `YYYY-MM-DD.jsonl.gz`); `export -check` refuses a
+# file whose lines are not records.
+#
 # Modes:
 #   (default)          every completed UTC day in the raw cache, one commit each
 #   --backfill         the same, pushing once per month instead of once per day
@@ -413,7 +420,7 @@ publish_day() {
     echo "--- $day manifest ---"
     cat "$stage/$day.manifest.json"
     echo "--- staged in $stage (kept for review; no lines printed) ---"
-    echo "review on the host: gzip -dc $stage/$day.jsonl.gz | head -50"
+    echo "review on the host: gzip -dc $stage/$day.jsonl.gz | head -50   # one JSON object per line"
     return 0
   fi
 
@@ -432,6 +439,11 @@ publish_day() {
   cp "$staged" "$dest"
   cp "$stage/$day.manifest.json" "$dir/$day.manifest.json"
   local add=("$rel" "data/$VENDOR/${day:0:4}/${day:5:2}/$day.manifest.json")
+  # Manifest signing is supported by the exporter (-sign-key) and by
+  # nhp-dataset, but it is not configured: no signing key is generated or
+  # installed, so no .sig is ever staged and every manifest is published
+  # unsigned (`"signature": null`). Do not pass -sign-key here until a key is
+  # registered in nhp-dataset's vendors/opennhp/signing-key.pub.
   if [ -f "$stage/$day.sig" ]; then
     cp "$stage/$day.sig" "$dir/$day.sig"
     add+=("data/$VENDOR/${day:0:4}/${day:5:2}/$day.sig")

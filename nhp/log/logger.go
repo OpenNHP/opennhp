@@ -13,7 +13,7 @@ import (
 const (
 	LogQueueSize       = 1024
 	ShowCallerFileLine = true
-	maxMessageLen      = 8 * 1024
+	maxMessageLen      = 8 * 1024 // maxMessageLen limits one log message.
 )
 
 // Log levels for use with NewLogger.
@@ -222,10 +222,9 @@ type Logger struct {
 	subLoggers []*Logger
 }
 
-// Function for use in Logger for discarding logged lines.
-// maxMessageLen limits one log message. Messages quote text chosen by remote
-// senders, such as user ids and parse errors, and without a limit a small
-// compressed packet could write a megabyte per line.
+// formatMessage truncates a large message if it exceeds the maximum length.
+// Messages quote text chosen by remote senders, such as user ids and parse errors,
+// and without a limit a small compressed packet could write a megabyte per line.
 func formatMessage(format string, args ...any) string {
 	msg := fmt.Sprintf(format, args...)
 	if len(msg) <= maxMessageLen {

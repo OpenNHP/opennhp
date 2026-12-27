@@ -280,8 +280,11 @@ func (d *Device) msgToPacketRoutine(id int) {
 			// message encryption workflow: raw message -> encryption -> raw packet -> connection.SendQueue
 			func() {
 				msgType := HeaderTypeToString(md.HeaderType)
-				log.Debug("msgToPacketRoutine %d: encrypting [%s] raw message: %s", id, msgType, md.Message)
-				log.Evaluate("msgToPacketRoutine %d: encrypting [%s] raw message: %s", id, msgType, md.Message)
+				// Never log the message itself: it holds one-time codes, access
+				// tokens and user data. The same goes for the received one below,
+				// which can also be up to MaxDecompressedBodySize of anyone's text.
+				log.Debug("msgToPacketRoutine %d: encrypting [%s] raw message, %d bytes", id, msgType, len(md.Message))
+				log.Evaluate("msgToPacketRoutine %d: encrypting [%s] raw message, %d bytes", id, msgType, len(md.Message))
 
 				var mad *MsgAssemblerData
 				var err error
@@ -494,8 +497,8 @@ func (d *Device) packetToMsgRoutine(id int) {
 					return
 				}
 
-				log.Debug("packetToMsgRoutine: %d: complete decrypting [%s] message: %s", id, msgType, ppd.BodyMessage)
-				log.Evaluate("packetToMsgRoutine: %d: complete decrypting [%s] message: %s", id, msgType, ppd.BodyMessage)
+				log.Debug("packetToMsgRoutine: %d: complete decrypting [%s] message, %d bytes", id, msgType, len(ppd.BodyMessage))
+				log.Evaluate("packetToMsgRoutine: %d: complete decrypting [%s] message, %d bytes", id, msgType, len(ppd.BodyMessage))
 				log.Debug("packetToMsgRoutine: complete decrypting feedbackMsgCh:%d,headerType:%s", d.deviceType, HeaderTypeToString(ppd.HeaderType))
 				// deliver decrypted message to specific channel
 				if ppd.decryptedMsgCh != nil {

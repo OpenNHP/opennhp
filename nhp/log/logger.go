@@ -13,6 +13,7 @@ import (
 const (
 	LogQueueSize       = 1024
 	ShowCallerFileLine = true
+	maxMessageLen      = 8 * 1024 // maxMessageLen limits one log message.
 )
 
 // Log levels for use with NewLogger.
@@ -221,7 +222,22 @@ type Logger struct {
 	subLoggers []*Logger
 }
 
-// Function for use in Logger for discarding logged lines.
+// formatMessage truncates a large message if it exceeds the maximum length.
+// Messages quote text chosen by remote senders, such as user ids and parse errors,
+// and without a limit a small compressed packet could write a megabyte per line.
+func formatMessage(format string, args ...any) string {
+	msg := fmt.Sprintf(format, args...)
+	if len(msg) <= maxMessageLen {
+		return msg
+	}
+	// Truncate message if it exceeds maxMessageLen.
+	// To ensure logging speed, there is no intention to handle a truncated utf8 multibyte character,
+	// since it is a rare case and acceptable for logging.
+	// Use strings.ToValidUTF8(msg[:maxMessageLen], "") to omit a truncated utf8 multibyte character
+	// if necessary with performance penalty for pre-scanning large string or even string copy.
+	return fmt.Sprintf("%s... (%d bytes, truncated)", msg[:maxMessageLen], len(msg))
+}
+
 func BlackholeLogf(format string, args ...any) {}
 
 // NewLogger constructs a Logger that logs at the specified log l.logLevel and above.
@@ -268,42 +284,42 @@ func (l *Logger) initActions(prepend string) {
 	l.lgWrn = log.New(l.lw, prepend+" [Warning] ", flag)
 	l.Warning = func(format string, args ...any) {
 		if l.logLevel >= LogLevelError {
-			_ = l.lgWrn.Output(l.callDepth, fmt.Sprintf(format, args...))
+			_ = l.lgWrn.Output(l.callDepth, formatMessage(format, args...))
 		}
 	}
 
 	l.lgErr = log.New(l.lw, prepend+" [Error] ", flag)
 	l.Error = func(format string, args ...any) {
 		if l.logLevel >= LogLevelError {
-			_ = l.lgErr.Output(l.callDepth, fmt.Sprintf(format, args...))
+			_ = l.lgErr.Output(l.callDepth, formatMessage(format, args...))
 		}
 	}
 
 	l.lgCrt = log.New(l.lw, prepend+" [Critical] ", flag)
 	l.Critical = func(format string, args ...any) {
 		if l.logLevel >= LogLevelError {
-			_ = l.lgCrt.Output(l.callDepth, fmt.Sprintf(format, args...))
+			_ = l.lgCrt.Output(l.callDepth, formatMessage(format, args...))
 		}
 	}
 
 	l.lgEva = log.New(l.lwEvaluate, prepend+" [Evaluate] ", flag|log.Lmicroseconds)
 	l.Evaluate = func(format string, args ...any) {
 		if l.logLevel >= LogLevelError {
-			_ = l.lgEva.Output(l.callDepth, fmt.Sprintf(format, args...))
+			_ = l.lgEva.Output(l.callDepth, formatMessage(format, args...))
 		}
 	}
 
 	l.lgInf = log.New(l.lw, prepend+" [Info] ", flag)
 	l.Info = func(format string, args ...any) {
 		if l.logLevel >= LogLevelInfo {
-			_ = l.lgInf.Output(l.callDepth, fmt.Sprintf(format, args...))
+			_ = l.lgInf.Output(l.callDepth, formatMessage(format, args...))
 		}
 	}
 
 	l.lgSts = log.New(l.lw, prepend+" [Stats] ", flag)
 	l.Stats = func(format string, args ...any) {
 		if l.logLevel >= LogLevelInfo {
-			_ = l.lgSts.Output(l.callDepth, fmt.Sprintf(format, args...))
+			_ = l.lgSts.Output(l.callDepth, formatMessage(format, args...))
 		}
 	}
 
@@ -311,35 +327,35 @@ func (l *Logger) initActions(prepend string) {
 	l.lgAdt = log.New(l.lwAudit, prepend+" [Audit] ", flag)
 	l.Audit = func(format string, args ...any) {
 		if l.logLevel >= LogLevelAudit {
-			_ = l.lgAdt.Output(l.callDepth, fmt.Sprintf(format, args...))
+			_ = l.lgAdt.Output(l.callDepth, formatMessage(format, args...))
 		}
 	}
 
 	l.lgTrx = log.New(l.lwAudit, prepend+" [Transaction] ", flag)
 	l.Transaction = func(format string, args ...any) {
 		if l.logLevel >= LogLevelAudit {
-			_ = l.lgTrx.Output(l.callDepth, fmt.Sprintf(format, args...))
+			_ = l.lgTrx.Output(l.callDepth, formatMessage(format, args...))
 		}
 	}
 
 	l.lgDbg = log.New(l.lw, prepend+" [Debug] ", flag)
 	l.Debug = func(format string, args ...any) {
 		if l.logLevel >= LogLevelDebug {
-			_ = l.lgDbg.Output(l.callDepth, fmt.Sprintf(format, args...))
+			_ = l.lgDbg.Output(l.callDepth, formatMessage(format, args...))
 		}
 	}
 
 	l.lgVbs = log.New(l.lw, prepend+" [Verbose] ", flag)
 	l.Verbose = func(format string, args ...any) {
 		if l.logLevel >= LogLevelTrace {
-			_ = l.lgVbs.Output(l.callDepth, fmt.Sprintf(format, args...))
+			_ = l.lgVbs.Output(l.callDepth, formatMessage(format, args...))
 		}
 	}
 
 	l.lgTrc = log.New(l.lw, prepend+" [Trace] ", flag)
 	l.Trace = func(format string, args ...any) {
 		if l.logLevel >= LogLevelTrace {
-			_ = l.lgTrc.Output(l.callDepth, fmt.Sprintf(format, args...))
+			_ = l.lgTrc.Output(l.callDepth, formatMessage(format, args...))
 		}
 	}
 	l.isRunning = true

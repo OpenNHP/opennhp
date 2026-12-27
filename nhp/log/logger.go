@@ -231,7 +231,12 @@ func formatMessage(format string, args ...any) string {
 	if len(msg) <= maxMessageLen {
 		return msg
 	}
-	return fmt.Sprintf("%s... (%d bytes)", msg[:maxMessageLen], len(msg))
+	// Truncate message if it exceeds maxMessageLen.
+	// To ensure logging speed, there is no intention to handle a truncated utf8 multibyte character,
+	// since it is a rare case and acceptable for logging.
+	// Use strings.ToValidUTF8(msg[:maxMessageLen], "") to omit a truncated utf8 multibyte character
+	// if necessary with performance penalty for pre-scanning large string or even string copy.
+	return fmt.Sprintf("%s... (%d bytes, truncated)", msg[:maxMessageLen], len(msg))
 }
 
 func BlackholeLogf(format string, args ...any) {}

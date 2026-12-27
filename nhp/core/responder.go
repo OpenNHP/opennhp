@@ -690,7 +690,9 @@ func (ppd *PacketParserData) validatePeer() (err error) {
 	remoteSendTime := int64(binary.BigEndian.Uint64(tsBytes[:]))
 
 	// Only nhp-server shares one socket between senders it must keep apart.
-	packetNeedsTrack := ppd.device.deviceType != NHP_SERVER || ppd.ConnData.shouldTrackPeerPacket(peer != nil, peerPk)
+	// Not peer != nil: it is still nil for the first packet of an agent accepted
+	// by PeerLookupFallback, which is authenticated and must be tracked too.
+	packetNeedsTrack := ppd.device.deviceType != NHP_SERVER || ppd.ConnData.shouldTrackPeerPacket(toValidate, peerPk)
 	sendTimeWatermark := &ppd.ConnData.LastRemoteSendTime
 	if !packetNeedsTrack {
 		sendTimeWatermark = &ppd.ConnData.lastForeignSendTime

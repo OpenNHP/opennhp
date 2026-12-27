@@ -16,6 +16,7 @@ import (
 
 	"github.com/OpenNHP/opennhp/nhp/common"
 	"github.com/OpenNHP/opennhp/nhp/log"
+	"github.com/OpenNHP/opennhp/nhp/utils"
 )
 
 type HttpAC struct {
@@ -57,7 +58,7 @@ func (hs *HttpAC) Start(uac *UdpAC, hc *HttpConfig) error {
 
 	gin.SetMode(gin.ReleaseMode)
 	hs.ginEngine = gin.New()
-	hs.ginEngine.Use(gin.LoggerWithWriter(uac.log.Writer()))
+	hs.ginEngine.Use(utils.AccessLog(uac.log.Writer()))
 	hs.ginEngine.Use(gin.Recovery())
 
 	hs.initRouter()
@@ -159,7 +160,7 @@ func (ha *HttpAC) initRouter() {
 
 		// Access tokens are bearer credentials. Log only a short correlation
 		// prefix after URL decoding so percent escapes do not dilute the prefix.
-		log.Info("get refresh request. token: %s, query: %v", common.RedactToken(token), ctx.Request.URL.RawQuery)
+		log.Info("get refresh request. token: %s, srcip: %s", common.RedactToken(token), ctx.Query("srcip"))
 
 		// srcip stays a parameter, deliberately.
 		//

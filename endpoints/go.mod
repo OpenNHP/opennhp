@@ -4,9 +4,9 @@ go 1.26.10
 
 require (
 	github.com/OpenNHP/opennhp/nhp v0.6.0
-	github.com/emmansun/gmsm v0.45.6
+	github.com/emmansun/gmsm v0.45.7
 	github.com/fsnotify/fsnotify v1.10.1
-	github.com/gin-contrib/sessions v1.1.5
+	github.com/gin-contrib/sessions v1.1.6
 	github.com/gin-gonic/gin v1.12.0
 	github.com/google/uuid v1.6.0
 	github.com/hashicorp/golang-lru/v2 v2.0.7

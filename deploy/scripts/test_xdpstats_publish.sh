@@ -18,7 +18,11 @@
 #   * every published line is one JSON object (the .jsonl.gz name promises
 #     JSON Lines, and the exporter's own second pass refuses anything else);
 #   * --stage-only prints no sanitized line, keeps the staged day, and
-#     --staged-day answers only while one is staged.
+#     --staged-day answers only while one is staged;
+#   * a rebase conflict aborts the rebase it failed on, and a clone left in
+#     the middle of a rebase by an earlier run recovers on the next one
+#     (otherwise every later run pushes a stale branch and fails the same
+#     way, with nothing watching the unit).
 #
 # Usage: deploy/scripts/test_xdpstats_publish.sh   (from the repo root)
 
@@ -257,6 +261,103 @@ if TEST_REMOVALS="$T/dataset/removals.txt" run_publish; then
   fail "the publisher read a removal list from inside the dataset clone"
 fi
 pass "a removal list inside the clone is refused even when configured explicitly"
+
+echo "== a clone left in the middle of a rebase recovers on the next run =="
+# A run that died on a rebase conflict leaves .git/rebase-merge behind, with
+# HEAD detached and the local branch still at the pre-rebase commit. A
+# reset --hard does not clear that: the next run's commits land on the
+# detached HEAD, `git push origin main` then pushes a stale local main and is
+# rejected, and the pull --rebase fails because the rebase is still "in
+# progress" — forever, until somebody repairs the clone by hand.
+D4="$(date_shift "$TODAY" -2)"
+write_day "$D4"
+(
+  cd "$T/dataset"
+  git fetch -q origin main
+  git reset -q --hard origin/main
+  printf 'local side\n' >data/opennhp/COVERAGE.md
+  git add data/opennhp/COVERAGE.md
+  git -c user.name=relay -c user.email=relay@example.invalid commit -q -m "local coverage edit"
+)
+(
+  cd "$T/inrepo"
+  git fetch -q origin main
+  git reset -q --hard origin/main
+  printf 'remote side\n' >data/opennhp/COVERAGE.md
+  git add data/opennhp/COVERAGE.md
+  git -c user.name=maintainer -c user.email=maintainer@example.invalid commit -q -m "remote coverage edit"
+  git push -q origin main
+)
+( cd "$T/dataset" && git pull --rebase origin main >/dev/null 2>&1 ) || true
+[ -d "$T/dataset/.git/rebase-merge" ] || fail "fixture: the clone is not in the middle of a rebase"
+if ! run_publish; then
+  fail "the publisher did not recover from a rebase left in progress by an earlier run"
+fi
+[ ! -d "$T/dataset/.git/rebase-merge" ] || fail "the rebase is still in progress after a run"
+[ "$(git -C "$T/dataset" symbolic-ref --short HEAD)" = main ] || fail "the clone is not on main after a run"
+published | grep -q "data/opennhp/${D4:0:4}/${D4:5:2}/$D4.jsonl.gz" || fail "$D4 was not published after the recovery"
+pass "a leftover rebase is cleared, the clone is back on main, and the new day is published"
+
+echo "== a rebase conflict aborts the rebase it failed on =="
+# The same state from the other side: a conflict *during* a run must not
+# leave the clone in the middle of a rebase either. A `git` shim on PATH
+# plays the dataset's aggregate bot: just before the publisher's first push
+# it lands a commit on the remote's main that touches the very manifest the
+# publisher is pushing, so the push is rejected and the rebase onto it
+# conflicts. Once. (A hook cannot do this: ref updates are forbidden inside
+# a pre-receive hook's quarantine environment.)
+D5="$(date_shift "$TODAY" -1)"
+write_day "$D5"
+rm -f "$T/bot_ran"
+mkdir -p "$T/bin"
+REAL_GIT="$(command -v git)"
+cat >"$T/bin/git" <<SHIM
+#!/bin/bash
+# Test shim: passes every call through to the real git, except that the
+# first push is preceded by the bot's conflicting commit on main.
+sub=""
+args=("\$@")
+i=0
+while [ "\$i" -lt "\${#args[@]}" ]; do
+  case "\${args[\$i]}" in
+    -c|-C) i=\$((i+2)); continue ;;
+    -*)    i=\$((i+1)); continue ;;
+    *)     sub="\${args[\$i]}"; break ;;
+  esac
+done
+if [ "\$sub" = push ] && [ ! -e "$T/bot_ran" ]; then
+  : >"$T/bot_ran"
+  export GIT_AUTHOR_NAME=bot GIT_AUTHOR_EMAIL=bot@example.invalid
+  export GIT_COMMITTER_NAME=bot GIT_COMMITTER_EMAIL=bot@example.invalid
+  repo="$T/remote.git"
+  head="\$("$REAL_GIT" --git-dir="\$repo" rev-parse refs/heads/main)"
+  path="\$("$REAL_GIT" -C "$T/dataset" diff-tree --no-commit-id --name-only -r HEAD | grep 'manifest.json\$' | head -1)"
+  if [ -n "\$path" ]; then
+    blob="\$(printf '{"bot":"conflicting manifest"}\n' | "$REAL_GIT" --git-dir="\$repo" hash-object -w --stdin)"
+    idx="\$(mktemp)"
+    GIT_INDEX_FILE="\$idx" "$REAL_GIT" --git-dir="\$repo" read-tree "\$head"
+    GIT_INDEX_FILE="\$idx" "$REAL_GIT" --git-dir="\$repo" update-index --add --cacheinfo 100644,"\$blob","\$path"
+    tree="\$(GIT_INDEX_FILE="\$idx" "$REAL_GIT" --git-dir="\$repo" write-tree)"
+    rm -f "\$idx"
+    commit="\$("$REAL_GIT" --git-dir="\$repo" commit-tree "\$tree" -p "\$head" -m 'bot: conflicting change')"
+    "$REAL_GIT" --git-dir="\$repo" update-ref refs/heads/main "\$commit"
+  fi
+fi
+exec "$REAL_GIT" "\$@"
+SHIM
+chmod +x "$T/bin/git"
+if PATH="$T/bin:$PATH" run_publish; then
+  fail "the run should have failed on a rebase conflict"
+fi
+grep -q "rebase onto origin/main failed" "$T/publish.failed" || fail "the conflict was not recorded as a failed rebase"
+[ ! -d "$T/dataset/.git/rebase-merge" ] || fail "a failed rebase was left in progress in the clone"
+[ -e "$T/bot_ran" ] || fail "fixture: the bot never moved main, so no conflict was produced"
+# The conflict is a real failure, so it takes a second run; that run must
+# start from a clean clone and publish the day the first one could not push.
+run_publish
+[ ! -d "$T/dataset/.git/rebase-merge" ] || fail "the rebase is still in progress after the second run"
+published | grep -q "data/opennhp/${D5:0:4}/${D5:5:2}/$D5.jsonl.gz" || fail "$D5 was not published by the run after the conflict"
+pass "a failed rebase is aborted, and the next run publishes the day"
 
 echo
 echo "all xdpstats-publish tests passed"

@@ -294,9 +294,35 @@ sync_clone() {
   if ! "${GIT[@]}" -C "$WORK_DIR" fetch origin "$BRANCH" >>"$LOG_FILE" 2>&1; then
     fail "fetch from $REMOTE failed"
   fi
+  # A run that died on a rebase conflict (push_with_retry) leaves
+  # .git/rebase-merge behind, and a reset --hard does not clear it: HEAD stays
+  # detached, this run's commits land on the detached HEAD, `git push origin
+  # $BRANCH` then pushes a stale local branch and is rejected, and the pull
+  # --rebase fails because a rebase is still "in progress" — the same failure
+  # on every later run, with nothing watching the unit. Clear every
+  # in-progress operation first (each of these exits non-zero when there is
+  # nothing to abort, which is the normal case), then put the clone back on
+  # the branch itself rather than on a detached HEAD.
+  clear_in_progress
   if ! "${GIT[@]}" -C "$WORK_DIR" reset --hard "origin/$BRANCH" >>"$LOG_FILE" 2>&1; then
     fail "reset to origin/$BRANCH failed"
   fi
+  if ! "${GIT[@]}" -C "$WORK_DIR" checkout -B "$BRANCH" "origin/$BRANCH" >>"$LOG_FILE" 2>&1; then
+    fail "checkout of $BRANCH at origin/$BRANCH failed"
+  fi
+}
+
+# clear_in_progress aborts any rebase, am, merge, cherry-pick or revert the
+# clone was left in the middle of. An abort restores the pre-operation state
+# (the local commits that were being replayed are back on the branch); the
+# caller then discards them with reset --hard, which is safe because every day
+# is re-derived from the raw cache on each run.
+clear_in_progress() {
+  "${GIT[@]}" -C "$WORK_DIR" rebase --abort >>"$LOG_FILE" 2>&1 || true
+  "${GIT[@]}" -C "$WORK_DIR" am --abort >>"$LOG_FILE" 2>&1 || true
+  "${GIT[@]}" -C "$WORK_DIR" merge --abort >>"$LOG_FILE" 2>&1 || true
+  "${GIT[@]}" -C "$WORK_DIR" cherry-pick --abort >>"$LOG_FILE" 2>&1 || true
+  "${GIT[@]}" -C "$WORK_DIR" revert --abort >>"$LOG_FILE" 2>&1 || true
 }
 
 # ---- helpers ----------------------------------------------------------------
@@ -390,6 +416,12 @@ push_with_retry() {
     # rejection here is the normal case, not an error.
     log "info" "push rejected (attempt $attempt); rebasing onto origin/$BRANCH"
     if ! "${GIT[@]}" -C "$WORK_DIR" pull --rebase origin "$BRANCH" >>"$LOG_FILE" 2>&1; then
+      # Never leave a half-finished rebase behind. With .git/rebase-merge
+      # still there, every later run keeps a detached HEAD and its commits
+      # never reach $BRANCH, so publishing stays broken until somebody
+      # repairs the clone by hand. The conflict is still a failure: the day is
+      # not published, and the next run re-exports it from the raw cache.
+      "${GIT[@]}" -C "$WORK_DIR" rebase --abort >>"$LOG_FILE" 2>&1 || true
       fail "rebase onto origin/$BRANCH failed"
     fi
   done

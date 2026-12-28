@@ -27,7 +27,9 @@
 #   (default)          every completed UTC day in the raw cache, one commit each
 #   --backfill         the same, pushing once per month instead of once per day
 #   --re-export <day>  redo one published day (raw cache if it still has it,
-#                      otherwise the published, already-sanitized file)
+#                      otherwise the published, already-sanitized file). <day>
+#                      must be a YYYY-MM-DD date; anything else is refused at
+#                      parse time, before the staging path is built from it.
 #   --re-export-all    redo every published day
 #   --stage-only       sanitize into the staging directory and stop: no commit,
 #                      no push. This is the first-day human review, and it is
@@ -111,6 +113,17 @@ while [ $# -gt 0 ]; do
         echo "xdpstats-publish: --re-export needs a YYYY-MM-DD argument" >&2
         exit 64
       fi
+      # The day is interpolated into "$STAGE_DIR/$day", which publish_day
+      # rm -rf's before the exporter ever validates it: an unvalidated value
+      # such as ".." would remove $STAGE_DIR/.. and with it the raw cache,
+      # state.json, facts/ and the clone. Refuse anything that is not a date
+      # here, at parse time, with the same pattern cached_days and
+      # --staged-day use.
+      case "$REEXPORT_DAY" in
+        [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
+        *) echo "xdpstats-publish: --re-export needs a YYYY-MM-DD argument, got: $REEXPORT_DAY" >&2
+           exit 64 ;;
+      esac
       shift
       ;;
     *) echo "xdpstats-publish: unknown argument: $1" >&2; exit 64 ;;

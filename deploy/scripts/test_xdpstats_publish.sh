@@ -13,6 +13,8 @@
 #   * a removal request removes the address from an already-published day, and
 #     the removal list is only ever read from a private path, never from the
 #     public dataset clone;
+#   * a removal list that exists but cannot be read stops the run, the
+#     --staged-day gate and any publication (it must not be silently dropped);
 #   * --backfill covers every completed day in the cache;
 #   * a PASS event never reaches a published file;
 #   * every published line is one JSON object (the .jsonl.gz name promises
@@ -229,6 +231,44 @@ if run_publish --staged-day >/dev/null 2>&1; then
   fail "--staged-day succeeded after the staging directory was wiped"
 fi
 pass "--staged-day fails again once a publish run has wiped the staging directory"
+
+echo "== a removal list that exists but cannot be read stops the run =="
+# The one list that carries an explicit request from a third party must not
+# fail open: with the list present but unreadable (root-owned after a sudo
+# edit, restored with the wrong owner) the day would otherwise be exported
+# without -removals, and neither the sanitizer nor the post-copy -check pass
+# would see the request at all.
+if [ "$(id -u)" = "0" ]; then
+  echo "skip: running as root, which can read a mode-000 file; cannot exercise an unreadable removal list"
+else
+  BEFORE="$(commits)"
+  chmod 000 "$T/removals.txt"
+  if [ -r "$T/removals.txt" ]; then
+    chmod 0600 "$T/removals.txt"
+    echo "skip: this user can read a mode-000 file; cannot exercise an unreadable removal list"
+  else
+    if run_publish; then
+      chmod 0600 "$T/removals.txt"
+      fail "the publisher ran with a removal list it cannot read"
+    fi
+    [ "$(commits)" = "$BEFORE" ] || fail "the run published something with an unreadable removal list"
+    grep -q "removals.txt" "$T/publish.failed" || fail "the refusal was not recorded in the failure marker"
+
+    # The --staged-day gate re-validates against the lists as they are now, so
+    # a list that became unreadable after staging must stop the enable too.
+    chmod 0600 "$T/removals.txt"
+    run_publish --stage-only >/dev/null
+    chmod 000 "$T/removals.txt"
+    if run_publish --staged-day >/dev/null 2>&1; then
+      chmod 0600 "$T/removals.txt"
+      fail "--staged-day validated the staged day against a removal list it cannot read"
+    fi
+    chmod 0600 "$T/removals.txt"
+    [ "$(run_publish --staged-day)" = "$D3" ] || fail "--staged-day did not recover once the removal list was readable again"
+    run_publish
+    pass "an unreadable removal list stops the run, the enable gate and any publication"
+  fi
+fi
 
 echo "== removal requests committed to the public dataset clone are refused =="
 git clone -q "$T/remote.git" "$T/inrepo"

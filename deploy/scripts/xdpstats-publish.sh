@@ -69,6 +69,12 @@
 # committing it to the public dataset repository — whose history is never
 # purged — would publish the requester's address permanently, labelled as
 # someone who asked to be removed.
+#
+# A removal list that exists but cannot be read (root-owned after a `sudo`
+# edit, restored from a backup with the wrong owner) stops the whole run: an
+# unreadable removal request is still a removal request, and exporting the day
+# without it would publish the address with neither the sanitizer nor the
+# post-copy check ever seeing the list.
 
 set -euo pipefail
 
@@ -166,6 +172,29 @@ write_failed_marker() {
 # removals_file prints the configured removal-request list path.
 removals_file() { printf '%s' "$REMOVALS_FILE"; }
 
+# require_removals_usable fails when the removal-request list exists but
+# cannot be read as a file by this run. A list nobody can read is still a list
+# somebody asked to be honoured: passing the day to the exporter without
+# -removals would publish the requester's address to a repository whose
+# history is never rewritten, and neither the sanitizer nor the post-copy
+# -check pass would ever see the request, because neither ever sees the list.
+# Every other privacy control here fails closed (an empty deny list is
+# refused, an unknown token is refused, an in-clone removals.txt is refused),
+# so this one must too. A path that does not exist at all is fine: a relay
+# with no removal requests configured keeps working exactly as before. A
+# dangling symlink counts as existing and unreadable.
+require_removals_usable() {
+  local p
+  p="$(removals_file)"
+  [ -e "$p" ] || [ -L "$p" ] || return 0
+  if [ ! -f "$p" ]; then
+    fail "removal list $p exists but is not a regular file; refusing to publish anything until it is repaired"
+  fi
+  if [ ! -r "$p" ]; then
+    fail "removal list $p exists but is not readable by $(id -un 2>/dev/null || echo "this user"); refusing to publish anything until it is readable (an unreadable removal request is still a removal request)"
+  fi
+}
+
 # check_removals refuses a removal list that lives inside the dataset clone,
 # and refuses to run at all when the clone still carries removal requests of
 # its own: those requests would silently stop being applied, and a removal
@@ -220,9 +249,12 @@ if [ "$PRINT_STAGED" -eq 1 ]; then
   # that changed since staging must stop the enable, not be discovered by
   # tomorrow's run.
   check_removals
+  # A list that exists but cannot be read must stop the enable, not be
+  # silently left out of the re-validation.
+  require_removals_usable
   staged_check=(export -check -in "$staged_data" -day "$staged_day" -own "$DENY_FILE" -id "$COMPONENT")
   staged_removals="$(removals_file)"
-  if [ -r "$staged_removals" ]; then
+  if [ -e "$staged_removals" ] || [ -L "$staged_removals" ]; then
     staged_check+=(-removals "$staged_removals")
   fi
   if ! "$REPORT_BIN" "${staged_check[@]}" >>"$LOG_FILE" 2>&1; then
@@ -445,9 +477,13 @@ publish_day() {
 
   local removals args out
   removals="$(removals_file)"
+  # Checked again per day, not only once per run: the list is re-read for
+  # every day, and a list that became unreadable between two days must not
+  # let the second day out without -removals.
+  require_removals_usable
   args=(-in "$input" -day "$day" -out "$stage" -own "$DENY_FILE"
         -id "$COMPONENT" -component "$COMPONENT" -vendor "$VENDOR" -since "$SINCE")
-  if [ -r "$removals" ]; then
+  if [ -e "$removals" ] || [ -L "$removals" ]; then
     args+=(-removals "$removals")
   fi
 
@@ -499,7 +535,11 @@ publish_day() {
 
   # The last gate, on the bytes that are actually about to be committed.
   local check=(export -check -in "$dest" -day "$day" -own "$DENY_FILE" -id "$COMPONENT")
-  if [ -r "$removals" ]; then
+  # The last gate sees the list exactly when the sanitizer did: an unreadable
+  # list has already stopped the run above, and a list that is readable now is
+  # passed here too.
+  require_removals_usable
+  if [ -e "$removals" ] || [ -L "$removals" ]; then
     check+=(-removals "$removals")
   fi
   if ! "$REPORT_BIN" "${check[@]}" >>"$LOG_FILE" 2>&1; then
@@ -601,6 +641,9 @@ PUSHED_MONTH=""
 sync_clone
 # After the clone exists: an in-repo removals.txt is only visible then.
 check_removals
+# Before the first day is exported, so a run that cannot honour its removal
+# requests commits nothing at all. publish_day checks again for every day.
+require_removals_usable
 
 case "$MODE" in
   daily|backfill) DAYS="$(cached_days)" ;;

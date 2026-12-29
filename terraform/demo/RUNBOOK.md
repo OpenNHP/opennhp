@@ -2674,6 +2674,17 @@ private file and delete the in-repo file (a comment-only one is ignored with a
 warning). The list is now trusted input only from the relay, which also keeps
 it out of reach of anyone who can push to `nhp-dataset`'s unprotected `main`.
 
+**A removal list that exists but cannot be read stops the whole run.** If
+`removals.txt` is present but `ec2-user` cannot read it — root-owned after a
+`sudo` edit, or restored from a backup with the wrong owner — the publisher
+refuses to export anything (`removal list … exists but is not readable …`) and
+leaves `publish.failed`, instead of quietly dropping `-removals` and publishing
+the day with the requester's address in it: neither the sanitizer nor the
+post-copy `-check` pass would ever see the list, and the dataset's history is
+never rewritten. The `--staged-day` gate refuses for the same reason. Repair
+the ownership (`sudo chown ec2-user:ec2-user … && chmod 0600 …`) and re-run; a
+path that does not exist at all is still fine, exactly as before.
+
 ### Key rotation
 
 The dataset deploy key is **not** part of `--regenerate`: `regenerate_keys=yes`

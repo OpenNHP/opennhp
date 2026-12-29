@@ -1087,7 +1087,12 @@ than the telemetry it was removing. The publisher now **refuses** a removals
 path inside the clone, and refuses to run at all while the clone's own
 `removals.txt` still carries entries (ignoring it would silently stop applying
 requests somebody made); a comment-only in-repo file is merely logged and
-ignored. That also takes the list out of the reach of anyone who can push to
+ignored. **A list that exists but cannot be read stops the whole run** (and the
+`--staged-day` gate): passing the day to the exporter without `-removals`
+because the file is root-owned would publish the requester's address with
+neither the sanitizer nor the post-copy `-check` pass ever seeing the list, and
+every other privacy control here fails closed; a path that does not exist at
+all is still fine. That also takes the list out of the reach of anyone who can push to
 `nhp-dataset`'s unprotected `main`, where a `re:` rule or `0.0.0.0/0` would
 have been trusted input. A request is honoured for new exports immediately, and
 for a published day with `xdpstats-publish.sh --re-export <day>` — from the raw

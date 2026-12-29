@@ -58,7 +58,7 @@ on:
         required: false
         default: ''
       rotate_dataset_key:
-        description: 'Rotate the nhp-dataset publisher deploy key (separate from regenerate_keys, which never touches it). Nothing is installed by the rotation run: the new pair is written to the *_pending fields in opennhp/demo and a LATER deploy promotes it only after git ls-remote against nhp-dataset succeeds with it, so publishing keeps working until the new public half is registered.'
+        description: 'Rotate the nhp-dataset publisher deploy key (separate from regenerate_keys, which never touches it). Nothing is installed by the rotation run: the new pair is written to the *_pending fields in opennhp/demo and a LATER deploy promotes it only after a dry-run push against nhp-dataset succeeds with it (proving write access, not just registration), so publishing keeps working until the new public half is registered with write access.'
         required: false
         type: choice
         options:
@@ -865,12 +865,12 @@ jobs:
           # and a relay that is already publishing cannot push with a key GitHub
           # does not accept. Rotating it is this separate opt-in, and it only
           # writes a *pending* pair: the key in use (here and on the relay) is
-          # left alone until deploy-xdpstats has proved with git ls-remote that
-          # GitHub accepts the replacement.
+          # left alone until deploy-xdpstats has proved with a dry-run push that
+          # GitHub accepts the replacement for writing.
           ROTATE_DATASET_FLAG=""
           if [ "${{ env.ROTATE_DATASET_KEY }}" = "yes" ]; then
             ROTATE_DATASET_FLAG="--rotate-dataset-key"
-            echo "WARNING: Rotating the nhp-dataset deploy key into the *_pending fields; register the new public half on OpenNHP/nhp-dataset, and a later deploy promotes it once git ls-remote succeeds with it"
+            echo "WARNING: Rotating the nhp-dataset deploy key into the *_pending fields; register the new public half on OpenNHP/nhp-dataset with write access, and a later deploy promotes it once a dry-run push succeeds with it"
           fi
 
           ./scripts/generate-nhp-keys.sh \
@@ -4329,17 +4329,36 @@ jobs:
             [ -n "$priv_fp" ] && [ "$priv_fp" = "$pub_fp" ]
           }
 
-          # Read-only check of one private key against nhp-dataset, from the
-          # runner. GitHub's host keys are the pinned ones the publisher uses on
-          # the relay (never TOFU), and IdentitiesOnly=yes keeps the runner's own
+          # Write-access check of one private key against nhp-dataset, from the
+          # runner. `git ls-remote` proves only that the key is registered and
+          # may READ (the repository is public), which a deploy key registered
+          # without "Allow write" satisfies exactly as well as a writable one —
+          # so promoting such a key would leave the relay unable to push while
+          # every gate kept reporting it as accepted. GitHub decides read-only
+          # vs write when the receive-pack connection opens, so a --dry-run
+          # push of a throwaway commit to a ref that does not exist is refused
+          # for a read-only key ("The key you are authenticating with has been
+          # marked as read only") and, being a dry run, never creates the ref.
+          # GitHub's host keys are the pinned ones the publisher uses on the
+          # relay (never TOFU), and IdentitiesOnly=yes keeps the runner's own
           # credentials out of it. Nothing on the relay is touched by this.
-          github_accepts() {
-            local key_file="$1" out
-            if ! out=$(GIT_SSH_COMMAND="ssh -i $key_file -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$PWD/repo/deploy/config-templates/xdpstats/github_known_hosts -o BatchMode=yes" \
-                       git ls-remote git@github.com:OpenNHP/nhp-dataset.git HEAD 2>&1); then
+          PROBE_REF="_probe-${{ github.run_id }}-$$"
+          github_can_write() {
+            local key_file="$1" out probe
+            probe=$(mktemp -d)
+            if ! out=$(
+              git init -q "$probe/repo" &&
+              git -C "$probe/repo" -c user.name=probe -c user.email=probe@example.invalid \
+                  -c commit.gpgsign=false commit -q --allow-empty -m probe &&
+              GIT_SSH_COMMAND="ssh -i $key_file -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$PWD/repo/deploy/config-templates/xdpstats/github_known_hosts -o BatchMode=yes" \
+                git -C "$probe/repo" push --dry-run git@github.com:OpenNHP/nhp-dataset.git \
+                  "HEAD:refs/heads/$PROBE_REF" 2>&1
+            ); then
               printf '%s\n' "$out" | sed 's/^/       /' >&2
+              rm -rf "$probe"
               return 1
             fi
+            rm -rf "$probe"
           }
 
           if [ -n "$PEND_PRIV" ] || [ -n "$PEND_PUB" ]; then
@@ -4357,8 +4376,8 @@ jobs:
             while IFS= read -r line; do
               [ -n "$line" ] && printf '::add-mask::%s\n' "$line"
             done <<< "$PEND_PRIV"
-            echo "a rotated nhp-dataset deploy key is pending in opennhp/demo; checking it against GitHub (git ls-remote) before anything is promoted or installed"
-            if github_accepts "$PEND_TMP"; then
+            echo "a rotated nhp-dataset deploy key is pending in opennhp/demo; checking that GitHub accepts it for WRITING (a dry-run push to a ref that does not exist) before anything is promoted or installed"
+            if github_can_write "$PEND_TMP"; then
               rm -f "$PEND_TMP"
               # Promote: the pending pair becomes the active pair and the
               # pending fields are removed, so a later run cannot promote the
@@ -4374,11 +4393,11 @@ jobs:
                 --secret-string "$UPDATED"
               DS_PRIV="$PEND_PRIV"
               DS_PUB="$PEND_PUB"
-              echo "promoted the pending nhp-dataset deploy key: git ls-remote succeeded with it, so it is now the active pair in opennhp/demo and is the key this run installs."
+              echo "promoted the pending nhp-dataset deploy key: a dry-run push with it succeeded, so it has write access on nhp-dataset, it is now the active pair in opennhp/demo and is the key this run installs."
               echo "note: once this deploy is green, remove the previous deploy key on OpenNHP/nhp-dataset (Settings -> Deploy keys)."
             else
               rm -f "$PEND_TMP"
-              echo "::warning::the rotated nhp-dataset deploy key pending in opennhp/demo is not accepted by GitHub yet (git ls-remote failed). Nothing is promoted and nothing is installed: the active key in opennhp/demo and the relay's key are untouched, so a relay that is publishing keeps publishing. Register this public half on OpenNHP/nhp-dataset (Settings -> Deploy keys, Allow write) and re-run this workflow."
+              echo "::warning::the rotated nhp-dataset deploy key pending in opennhp/demo is not accepted by GitHub for writing (a dry-run push failed: it is not registered, or it is registered without 'Allow write'). Nothing is promoted and nothing is installed: the active key in opennhp/demo and the relay's key are untouched, so a relay that is publishing keeps publishing. Register this public half on OpenNHP/nhp-dataset (Settings -> Deploy keys, Allow write) and re-run this workflow."
               echo "         pending public key: $PEND_PUB"
             fi
           fi
@@ -4455,15 +4474,41 @@ jobs:
             exit 1
           fi
 
+          # Write-access probe, same as the keypair step: `git ls-remote` proves
+          # only read access (the repository is public), which a deploy key
+          # registered without "Allow write" satisfies too, and a relay left
+          # with such a key fails every nightly push while every gate keeps
+          # reporting it as accepted. A --dry-run push of a throwaway commit to
+          # a ref that does not exist is refused for a read-only key and never
+          # creates the ref.
+          PROBE_REF="_probe-${{ github.run_id }}-$$"
+          github_can_write() {
+            local key_file="$1" out probe
+            probe=$(mktemp -d)
+            if ! out=$(
+              git init -q "$probe/repo" &&
+              git -C "$probe/repo" -c user.name=probe -c user.email=probe@example.invalid \
+                  -c commit.gpgsign=false commit -q --allow-empty -m probe &&
+              GIT_SSH_COMMAND="ssh -i $key_file -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$PWD/repo/deploy/config-templates/xdpstats/github_known_hosts -o BatchMode=yes" \
+                git -C "$probe/repo" push --dry-run git@github.com:OpenNHP/nhp-dataset.git \
+                  "HEAD:refs/heads/$PROBE_REF" 2>&1
+            ); then
+              printf '%s\n' "$out" | sed 's/^/       /' >&2
+              rm -rf "$probe"
+              return 1
+            fi
+            rm -rf "$probe"
+          }
+
           # dataset_publish=disable does not touch the relay's key at all: it is
           # the one way to stop publishing and must not be able to fail on a key
           # check (or to replace a working key while turning publishing off).
           if [ "$DATASET_PUBLISH" != "disable" ]; then
             # Never replace a key the relay already holds with one GitHub does
-            # not accept. The relay's copy is the last copy of a working key
-            # whenever the secret's pair is not the one that is installed, so
-            # overwriting it first and checking afterwards (which is what
-            # require_dataset_key does) turns a key that was merely not
+            # not accept for writing. The relay's copy is the last copy of a
+            # working key whenever the secret's pair is not the one that is
+            # installed, so overwriting it first and checking afterwards (which
+            # is what require_dataset_key does) turns a key that was merely not
             # registered yet into a key nobody has any more. The comparison is
             # on "<type> <base64>", not the whole line, and the check runs on
             # the runner with the pinned GitHub host keys, so it reads nothing
@@ -4474,14 +4519,12 @@ jobs:
                  ssh-keygen -y -f "$HOME/.ssh/nhp_dataset_key" 2>/dev/null | awk "{print \$1\" \"\$2}"; \
                fi' || true)"
             if [ -n "$RELAY_KEY_PUB" ] && [ "$RELAY_KEY_PUB" != "$NEW_KEY_PUB" ]; then
-              echo "the relay holds a different nhp-dataset deploy key; checking the new one against GitHub before replacing it"
-              if ! GIT_SSH_COMMAND="ssh -i $HOME/.ssh/nhp_dataset_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$PWD/repo/deploy/config-templates/xdpstats/github_known_hosts -o BatchMode=yes" \
-                   git ls-remote git@github.com:OpenNHP/nhp-dataset.git HEAD >/tmp/dataset_lsremote.out 2>&1; then
-                sed 's/^/       /' /tmp/dataset_lsremote.out >&2
-                echo "::error::refusing to overwrite the relay's nhp-dataset deploy key with one GitHub does not accept (git ls-remote failed). The relay's key is left exactly as it is and keeps working. Register the public half from opennhp/demo (nhp_dataset_deploy_public_key) on OpenNHP/nhp-dataset as a deploy key with write access, or put the previous pair back in the secret, then re-run."
+              echo "the relay holds a different nhp-dataset deploy key; checking that GitHub accepts the new one for writing before replacing it"
+              if ! github_can_write "$HOME/.ssh/nhp_dataset_key"; then
+                echo "::error::refusing to overwrite the relay's nhp-dataset deploy key with one GitHub does not accept for writing (a dry-run push failed: it is not registered, or it is registered without 'Allow write'). The relay's key is left exactly as it is and keeps working. Register the public half from opennhp/demo (nhp_dataset_deploy_public_key) on OpenNHP/nhp-dataset as a deploy key with write access, or put the previous pair back in the secret, then re-run."
                 exit 1
               fi
-              echo "the new nhp-dataset deploy key is accepted by GitHub; replacing the relay's key."
+              echo "the new nhp-dataset deploy key has write access on nhp-dataset; replacing the relay's key."
             fi
 
             scp $SSH_OPTS ~/.ssh/nhp_dataset_key $TARGET:/tmp/nhp_dataset_key
@@ -4571,22 +4614,38 @@ jobs:
                 \"\$(date -u +%Y-%m-%dT%H:%M:%SZ)\" > $REMOTE_DIR/publisher.reviewed"
           }
 
-          # The deploy key must be accepted by GitHub on EVERY install that has
-          # publishing on, not only on the first enable. A rotated key whose
-          # public half was never registered (or a key deleted on nhp-dataset)
-          # otherwise leaves the relay unable to push with a green deploy: the
-          # timer keeps firing, every run fails, nothing watches the unit
-          # (OnFailure is unset), and the days age towards the raw cache's
-          # 90-day prune. This is read-only, so it changes nothing on a keep run.
+          # The deploy key must be accepted by GitHub for WRITING on EVERY
+          # install that has publishing on, not only on the first enable. A
+          # rotated key whose public half was never registered (or a key deleted
+          # on nhp-dataset) otherwise leaves the relay unable to push with a
+          # green deploy: the timer keeps firing, every run fails, nothing
+          # watches the unit (OnFailure is unset), and the days age towards the
+          # raw cache's 90-day prune. `git ls-remote` cannot answer that
+          # question — the repository is public, so any registered deploy key
+          # passes it, including one registered without "Allow write" — so this
+          # probes with a --dry-run push of a throwaway commit to a ref that
+          # does not exist: GitHub checks the permission when the receive-pack
+          # connection opens, refuses a read-only key, and a dry run never
+          # creates the ref. Nothing is written, so it changes nothing on a keep
+          # run beyond the throwaway repository in the relay's /tmp.
           require_dataset_key() {
-            if ! ssh $SSH_OPTS $TARGET \
-              'set -e; \
-               export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/nhp_dataset_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts_dataset -o BatchMode=yes"; \
-               git ls-remote git@github.com:OpenNHP/nhp-dataset.git HEAD >/dev/null'; then
-              echo "::error::the nhp-dataset deploy key on the relay is not accepted by GitHub (git ls-remote failed), so nothing is being published. Register the public half from opennhp/demo (nhp_dataset_deploy_public_key) on OpenNHP/nhp-dataset as a deploy key with write access, or put the previous key back in the secret, then re-run."
+            local out remote
+            # Kept as a quoted string rather than a heredoc: the closing
+            # delimiter of a heredoc cannot be indented inside a YAML block
+            # scalar, and this has to stay readable at the step's indentation.
+            remote='set -e
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/nhp_dataset_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts_dataset -o BatchMode=yes"
+          probe=$(mktemp -d)
+          trap "rm -rf \"$probe\"" EXIT
+          git init -q "$probe/repo"
+          git -C "$probe/repo" -c user.name=probe -c user.email=probe@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m probe
+          git -C "$probe/repo" push --dry-run git@github.com:OpenNHP/nhp-dataset.git "HEAD:refs/heads/$PROBE_REF" 2>&1'
+            if ! out=$(printf '%s\n' "$remote" | ssh $SSH_OPTS $TARGET "PROBE_REF='$PROBE_REF' bash -s"); then
+              printf '%s\n' "$out" | sed 's/^/       /' >&2
+              echo "::error::the nhp-dataset deploy key on the relay is not accepted by GitHub for writing (a dry-run push failed: it is not registered, or it is registered without 'Allow write'), so nothing is being published. Register the public half from opennhp/demo (nhp_dataset_deploy_public_key) on OpenNHP/nhp-dataset as a deploy key with write access, or put the previous key back in the secret, then re-run."
               exit 1
             fi
-            echo "the nhp-dataset deploy key is accepted by GitHub (git ls-remote succeeded)."
+            echo "the nhp-dataset deploy key has write access on nhp-dataset (a dry-run push succeeded)."
           }
 
           # The same reason nothing watches the unit: say so on the run when the

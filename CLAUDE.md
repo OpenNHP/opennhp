@@ -1170,10 +1170,12 @@ pinned in `deploy/config-templates/xdpstats/github_known_hosts`
 commit signature, which `nhp-dataset`'s `CONTRIBUTING.md` asks for; the repo
 has no ruleset and `main` is unprotected.
 
-**The deploy key is checked against GitHub on every install that has the
-switch on, and it is not part of `--regenerate`.** `git ls-remote` runs for
-`dataset_publish=keep` too, and a key GitHub does not accept **fails the
-job**: a rotated key whose public half was never registered used to leave a
+**The deploy key is checked against GitHub for write access on every install
+that has the switch on, and it is not part of `--regenerate`.** A dry-run push
+to a ref that does not exist runs for `dataset_publish=keep` too, and a key
+GitHub does not accept for writing **fails the job** (`git ls-remote` is not
+enough: `nhp-dataset` is public, so a deploy key registered without "Allow
+write" passes it and then fails every nightly push): a rotated key whose public half was never registered used to leave a
 green deploy and a relay that could not push, with `OnFailure` unset and the
 days ageing towards the 90-day prune. A keep run with the switch on also emits
 a `::warning::` when the last publish run failed
@@ -1190,11 +1192,11 @@ key GitHub accepts, and the rotation run used to overwrite the secret and then
 — in the same run — the relay, before anybody could register the new public
 half, so the old key no longer existed anywhere. `deploy-xdpstats` promotes the
 pending pair (into the active fields, removing the pending ones) **only after
-`git ls-remote` from the runner succeeds with it**, and installs it then; an
-unregistered pending key is a `::warning::` and nothing is promoted or
-installed. As a second guard, the install refuses to overwrite the relay's key
-when the relay already holds a *different* one and `ls-remote` with the new one
-fails: the step goes red with the relay's key untouched and still working.
+a dry-run push from the runner succeeds with it** (write access), and installs
+it then; a pending key that is not registered, or is registered without "Allow
+write", is a `::warning::` and nothing is promoted or installed. As a second
+guard, the install refuses to overwrite the relay's key when the relay already
+holds a *different* one and a dry-run push with the new one fails: the step goes red with the relay's key untouched and still working.
 
 **No manifest is signed.** `xdplog-report export` has `-sign-key` and
 nhp-dataset can verify a detached ed25519 signature, but nothing passes a
@@ -1238,8 +1240,8 @@ run (triggered by the `deploy-demo-v2` workflow).
 | `stats_collector_ssh_private_key` | `scripts/generate-nhp-keys.sh` (idempotent; ed25519 via `ssh-keygen -t ed25519 -N ""`) | relay host's `~/.ssh/stats_collector_key` (installed by `deploy-xdpstats`); used by `xdpstats-collect.sh` to pull from nhp-server |
 | `stats_collector_ssh_public_key` | same | nhp-server's `~ec2-user/.ssh/authorized_keys` (appended by `deploy-server` with `command=…/nhp-xdplog-export.sh`,no-*); verified to match the private half before install |
 | `nhp_dataset_deploy_private_key` | `scripts/generate-nhp-keys.sh` (idempotent; ed25519 via `ssh-keygen -t ed25519 -N ""`; **not** rotated by `--regenerate`, and `--rotate-dataset-key` does not overwrite it — it writes the `_pending` pair below) | relay host's `~/.ssh/nhp_dataset_key` (installed by `deploy-xdpstats`); pushes sanitized XDP logs to `OpenNHP/nhp-dataset` |
-| `nhp_dataset_deploy_public_key` | same | registered **by hand** on `OpenNHP/nhp-dataset` as a deploy key with write access (see `terraform/demo/RUNBOOK.md`); verified to match the private half before install, and verified against GitHub (`git ls-remote`) on every install that has publishing on |
-| `nhp_dataset_deploy_private_key_pending` / `nhp_dataset_deploy_public_key_pending` | `scripts/generate-nhp-keys.sh --rotate-dataset-key` (the new pair; never touches the active fields) | **not** installed. `deploy-xdpstats` runs `git ls-remote` with it from the runner and, only if GitHub accepts it, promotes it into the active fields and removes both pending fields; otherwise a `::warning::` and nothing changes |
+| `nhp_dataset_deploy_public_key` | same | registered **by hand** on `OpenNHP/nhp-dataset` as a deploy key with write access (see `terraform/demo/RUNBOOK.md`); verified to match the private half before install, and verified against GitHub for **write access** (a dry-run push, not `git ls-remote`) on every install that has publishing on |
+| `nhp_dataset_deploy_private_key_pending` / `nhp_dataset_deploy_public_key_pending` | `scripts/generate-nhp-keys.sh --rotate-dataset-key` (the new pair; never touches the active fields) | **not** installed. `deploy-xdpstats` runs a dry-run push with it from the runner and, only if GitHub accepts it for writing, promotes it into the active fields and removes both pending fields; otherwise a `::warning::` and nothing changes |
 
 > Cluster 2 has been decommissioned. The corresponding fields
 > (`nhp_jsagent2_*`, `nhp_server2_*`, `nhp_ac2_*`) used to be listed here

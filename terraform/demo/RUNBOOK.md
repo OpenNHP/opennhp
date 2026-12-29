@@ -2518,11 +2518,23 @@ aws secretsmanager get-secret-value --secret-id opennhp/demo \
 Add that public key on `OpenNHP/nhp-dataset` under **Settings → Deploy keys**
 with **Allow write** checked. It must be scoped to that repository only.
 
-The deploy job checks the key against GitHub (`git ls-remote`) on **every**
+The deploy job checks the key against GitHub for **write access** on **every**
 install that has the publishing switch on — `dataset_publish=keep` included —
 and fails the job when GitHub does not accept it. A key that was rotated or
 deleted without registering its public half therefore turns the next deploy
 red instead of leaving a relay that silently cannot push. See *Key rotation*.
+
+The check is a **dry-run push**, not `git ls-remote`. `ls-remote` proves only
+that the key is registered and may *read*, and `nhp-dataset` is public, so a
+deploy key registered **without** "Allow write" passes it exactly like a
+writable one — which is precisely the key that makes every nightly push fail
+while every gate keeps reporting it as accepted. The job instead pushes
+`--dry-run` a throwaway commit from a temporary repository to a ref that does
+not exist (`refs/heads/_probe-<run id>-<pid>`): GitHub checks the permission
+when the receive-pack connection opens, refuses a read-only key ("The key you
+are authenticating with has been marked as read only"), and a dry run never
+creates the ref, so nothing is written to `nhp-dataset`. The same probe gates
+promoting a pending key and replacing a different key the relay already holds.
 
 ### First enable, with a human reviewing the first day
 
@@ -2533,8 +2545,9 @@ the raw cache** (up to 90) — not only the day that was reviewed. A deploy that
 stages a day therefore never enables the timer.
 
 1. Deploy with `dataset_publish=yes` and `dataset_publish_enable=no` (the
-   default). The job installs the publisher, checks that `git ls-remote`
-   succeeds with the deploy key (proving it is registered), runs `--stage-only`
+   default). The job installs the publisher, checks that a dry-run push
+   succeeds with the deploy key (proving it is registered **with write
+   access**), runs `--stage-only`
    and leaves **both switches off** — `XDPSTATS_DATASET_PUBLISH=0` and the
    timer disabled. It does **not** need the privacy sign-off
    yet: nothing is published and both switches are off. `--stage-only` prints the manifest and the
@@ -2607,10 +2620,10 @@ re-staging and re-reviewing forever. A relay found with the switch on and the
 timer enabled but no marker (enabled before the marker existed) is adopted the
 same way. `dataset_publish=keep`, the **default**, goes further and changes
 nothing at all: a config change or a binary deploy must not turn publishing
-off. Two things it *does* do when the switch is on, both read-only: it runs
-`git ls-remote` with the relay's deploy key and **fails the job** when GitHub
-does not accept it (a rotated or deleted key used to leave a green deploy and
-a relay that could not push), and it emits a `::warning::` when the last
+off. Two things it *does* do when the switch is on, both read-only: it runs a
+dry-run push with the relay's deploy key and **fails the job** when GitHub
+does not accept it for writing (a rotated or deleted key used to leave a green
+deploy and a relay that could not push), and it emits a `::warning::` when the last
 publish run failed (`~/xdpstats/publish.failed` or a failed
 `xdpstats-publish.service`), because `OnFailure` is deliberately unset and
 nothing else watches the unit. A relay that has the timer enabled but no
@@ -2701,7 +2714,8 @@ copy is the last copy of a key GitHub accepts, and an earlier version of this
 pipeline overwrote the secret and then — in the same run — the relay, before
 anybody could register the new public half, leaving no working key anywhere and
 no way back. The pending pair is promoted only by a later deploy, and only
-after `git ls-remote` against nhp-dataset succeeds with it.
+after a dry-run push against nhp-dataset succeeds with it (which proves it is
+registered **with write access**, not merely registered).
 
 1. Deploy with `rotate_dataset_key=yes` (any `dataset_publish` value; `keep` is
    enough). The `configure` job writes the new pair to the `*_pending` fields
@@ -2712,11 +2726,13 @@ after `git ls-remote` against nhp-dataset succeeds with it.
 2. Add that public key on `OpenNHP/nhp-dataset` under Settings → Deploy keys
    with **Allow write**. There is no deadline: until it is registered, every
    deploy simply keeps the current key.
-3. Deploy again. `deploy-xdpstats` runs `git ls-remote` with the pending key
+3. Deploy again. `deploy-xdpstats` runs a dry-run push with the pending key
    from the runner; when it succeeds it promotes the pair (the `*_pending`
    fields become the active ones and are removed from the secret) and installs
-   the new private half on the relay. If `ls-remote` still fails, nothing is
-   promoted and nothing is installed. On a relay that has already been
+   the new private half on the relay. If the dry-run push still fails — the key
+   is not registered, or it was registered **without** "Allow write", which a
+   `git ls-remote` check would have accepted — nothing is promoted and nothing
+   is installed. On a relay that has already been
    reviewed, publishing is left running; on a relay that has **not** been
    reviewed yet it stages a day and leaves both switches off (deploy again with
    `dataset_publish_enable=yes` and the sign-off after reviewing it).
@@ -2726,10 +2742,10 @@ Two more guards, both because the relay's key must not be destroyed by a key
 GitHub does not accept:
 
 - The install **refuses to overwrite** `~/.ssh/nhp_dataset_key` when the relay
-  already holds a *different* key and `git ls-remote` with the new one fails.
+  already holds a *different* key and a dry-run push with the new one fails.
   The step goes red with the relay's key untouched and still working.
-- A pending pair is never promoted on a failed `ls-remote`, so a rotation
-  cannot reach the relay at all before it is registered.
+- A pending pair is never promoted on a failed dry-run push, so a rotation
+  cannot reach the relay at all before it is registered with write access.
 
 **Recovering from a rotation the old pipeline already applied** (the secret's
 active pair is a key GitHub rejects, the relay still holds the working one):
@@ -2781,9 +2797,9 @@ causes:
   list and the in-repo file is deleted.
 - **push rejected three times** — the dataset's aggregate bot won every race.
   The next run is idempotent; re-run the unit.
-- **`ls-remote` fails in the deploy** — the deploy key is not registered on
-  nhp-dataset (most often a key whose public half was never added), or
-  GitHub rotated a host key (refresh
+- **the dry-run push fails in the deploy** — the deploy key is not registered
+  on nhp-dataset (most often a key whose public half was never added), or it is
+  registered **without** "Allow write", or GitHub rotated a host key (refresh
   `deploy/config-templates/xdpstats/github_known_hosts` from
   `https://api.github.com/meta`). The deploy job fails on this for every
   install that has the publishing switch on, including `dataset_publish=keep`,

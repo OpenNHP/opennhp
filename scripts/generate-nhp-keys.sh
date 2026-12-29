@@ -28,8 +28,9 @@
 # must not be able to destroy it: the operator needs a window to register the
 # new public half, and a rotation run used to overwrite both the secret and (in
 # the same run) the relay before anyone could. deploy-xdpstats promotes the
-# pending pair into the active fields only after `git ls-remote` against
-# nhp-dataset succeeds with it.
+# pending pair into the active fields only after a dry-run push against
+# nhp-dataset succeeds with it (which proves write access, not just that the
+# key is registered).
 #
 # Requires: jq, aws cli, built nhp-serverd/nhp-acd/nhp-relayd binaries
 
@@ -163,7 +164,7 @@ EXISTING_STATS_COLLECTOR_PUB=$(echo "$SECRETS_JSON" | jq -r '.stats_collector_ss
 # has publishing on.
 #
 # A rotation is written to the *_pending fields and never to the active ones:
-# deploy-xdpstats promotes the pending pair only after `git ls-remote` against
+# deploy-xdpstats promotes the pending pair only after a dry-run push against
 # nhp-dataset succeeds with it, so the key in use (in this secret and on the
 # relay) survives until a replacement is known to work.
 EXISTING_NHP_DATASET_PRIV=$(echo "$SECRETS_JSON" | jq -r '.nhp_dataset_deploy_private_key // empty')
@@ -407,7 +408,8 @@ if [[ "$ROTATE_DATASET_KEY" == "true" ]]; then
   echo "     Allow write). Nothing is installed by this run: the pair is written to" >&2
   echo "     nhp_dataset_deploy_*_pending in opennhp/demo, the active pair and the" >&2
   echo "     relay's key are left alone, and a LATER deploy promotes the pending pair" >&2
-  echo "     only after 'git ls-remote' against nhp-dataset succeeds with it." >&2
+  echo "     only after a dry-run push against nhp-dataset succeeds with it" >&2
+  echo "     (i.e. it is registered with write access)." >&2
   echo "     $NHP_DATASET_PENDING_PUBLIC_KEY" >&2
 elif [[ -n "$EXISTING_NHP_DATASET_PRIV" && -n "$EXISTING_NHP_DATASET_PUB" ]]; then
   echo "  Reusing existing nhp-dataset deploy keypair from AWS SM" >&2
@@ -419,16 +421,16 @@ elif [[ -n "$EXISTING_NHP_DATASET_PRIV" && -n "$EXISTING_NHP_DATASET_PUB" ]]; th
   if [[ -n "$EXISTING_NHP_DATASET_PEND_PRIV" || -n "$EXISTING_NHP_DATASET_PEND_PUB" ]]; then
     echo "  note: a pending nhp-dataset keypair is waiting in AWS SM. It is not" >&2
     echo "        promoted here: deploy-xdpstats promotes it (and only then installs" >&2
-    echo "        it on the relay) once git ls-remote succeeds with it." >&2
+    echo "        it on the relay) once a dry-run push succeeds with it." >&2
     echo "     $EXISTING_NHP_DATASET_PEND_PUB" >&2
   fi
 elif [[ -n "$EXISTING_NHP_DATASET_PEND_PRIV" && -n "$EXISTING_NHP_DATASET_PEND_PUB" ]]; then
   # No active pair but a pending one: do not mint a second key on top of it.
-  # deploy-xdpstats promotes the pending pair after its ls-remote check, which
+  # deploy-xdpstats promotes the pending pair after its dry-run push check, which
   # is the only thing that may create an active pair from nothing.
   echo "  No active nhp-dataset deploy keypair in AWS SM, but a pending one is" >&2
   echo "  waiting: leaving both as they are. deploy-xdpstats promotes the pending" >&2
-  echo "  pair once git ls-remote succeeds with it." >&2
+  echo "  pair once a dry-run push succeeds with it." >&2
   echo "     $EXISTING_NHP_DATASET_PEND_PUB" >&2
 else
   # First key ever: there is no working key to protect, so it is written

@@ -23,6 +23,22 @@
 # (`files[0].name` must be `YYYY-MM-DD.jsonl.gz`); `export -check` refuses a
 # file whose lines are not records.
 #
+# A day is published only once its cached copy is known to be the *whole*
+# day, not merely a day in the past. The collector pulls hourly, so
+# yesterday's cache file is normally the copy taken at 23:20 and only becomes
+# final after the 00:20 run; when that run does not land (the server is
+# mid-deploy, the SSH pull fails, the collector lost its lock) a publisher run
+# at 01:10 — or at any hour, since the timer is Persistent=true and fires
+# immediately on a catch-up or a first enable — would otherwise export a day
+# missing its last minutes with a manifest that says "coverage": "complete",
+# because nothing in the log text shows a missing tail. The dataset's history
+# would keep that truncated version for ever, mislabelled, with the full day
+# committed on top of it later. So every day published from the raw cache
+# must carry, in its collector sidecar, a verification time at or after the
+# end of that day (see day_finality); a day that does not is skipped, with
+# the reason logged, and published by a later run. --allow-unfinal publishes
+# such a day anyway, labelled partial.
+#
 # Modes:
 #   (default)          every completed UTC day in the raw cache, one commit each
 #   --backfill         the same, pushing once per month instead of once per day
@@ -31,6 +47,11 @@
 #                      must be a YYYY-MM-DD date; anything else is refused at
 #                      parse time, before the staging path is built from it.
 #   --re-export-all    redo every published day
+#   --allow-unfinal    also publish days whose cached copy was never
+#                      confirmed against the server after the day ended,
+#                      labelled partial (-incomplete). Off by default; a
+#                      flag rather than an environment setting so it is
+#                      never inherited from /etc/nhp-xdpstats-dataset.
 #   --stage-only       sanitize into the staging directory and stop: no commit,
 #                      no push. This is the first-day human review, and it is
 #                      the one mode that runs even when publishing is off. It
@@ -108,9 +129,16 @@ MODE="daily"
 REEXPORT_DAY=""
 STAGE_ONLY=0
 PRINT_STAGED=0
+# --allow-unfinal lifts the finished-day gate (see day_finality): a day whose
+# raw cache was never confirmed against the server after the day ended is
+# published anyway, labelled partial by the exporter's -incomplete. It is a
+# flag and not an environment setting on purpose: it must be typed by a human
+# for one run, never inherited from /etc/nhp-xdpstats-dataset.
+ALLOW_UNFINAL=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --backfill)      MODE="backfill" ;;
+    --allow-unfinal) ALLOW_UNFINAL=1 ;;
     --re-export-all) MODE="re-export-all" ;;
     --stage-only)    STAGE_ONLY=1 ;;
     --staged-day)    PRINT_STAGED=1 ;;
@@ -368,6 +396,77 @@ data_rel() {
 
 raw_file() { printf '%s/nhp_server_xdp-%s.log.gz' "$RAW_DIR" "$1"; }
 
+# day_end_epoch prints the UTC epoch second at which <day> ended, i.e.
+# <day+1>T00:00:00Z. GNU date first, BSD date second, like date_shift.
+day_end_epoch() {
+  local next
+  next="$(date_shift "$1" +1)"
+  if date -u -d "$next 00:00:00" +%s 2>/dev/null; then
+    return 0
+  fi
+  date -u -j -f "%Y-%m-%d %H:%M:%S" "$next 00:00:00" +%s
+}
+
+# day_finality answers the only question the publisher's own completeness
+# test ("is this day in the past?") cannot: is the cached copy of <day> the
+# *whole* day?
+#
+# The collector pulls hourly, so yesterday's cache file is normally the copy
+# taken at 23:20 and only becomes final after the 00:20 run. When that run
+# does not land — the server is mid-deploy, the SSH pull fails, the collector
+# lost its lock — the next publisher run (01:10, or any hour at all, because
+# the timer is Persistent=true and fires immediately on a catch-up or a first
+# enable) would otherwise publish a day missing its last minutes, with a
+# manifest that says "coverage": "complete": nothing in the log text shows a
+# missing tail, so dayFlags cannot see it. The dataset's history would then
+# keep the truncated version for ever, mislabelled, with the full day
+# committed on top of it by a later run.
+#
+# The cache file's own mtime cannot answer this either: the collector pins it
+# to the remote log's last write, which is always inside the day. What does
+# answer it is the third field of the sidecar the collector writes — the UTC
+# epoch second at which the cache was last confirmed to equal the server's
+# file, by a pull or by a later run finding the remote's (size, mtime)
+# unchanged. A past day's log cannot grow any more (the daemon rotates
+# daily), so a confirmation at or after the end of the day means the cache is
+# the finished day.
+#
+# Prints nothing and returns 0 for a finished day; prints the reason and
+# returns 1 otherwise. Every reason is a "not yet" or a "cannot tell", never
+# a failure of the run: the day is skipped and a later run publishes it once
+# the collector has confirmed it.
+day_finality() {
+  local day="$1" meta verified end stamp
+  meta="$(raw_file "$day").meta"
+  if [ ! -r "$meta" ]; then
+    printf 'no readable cache sidecar (%s)' "$meta"
+    return 1
+  fi
+  verified="$(cut -f3 <"$meta" 2>/dev/null || true)"
+  case "$verified" in
+    ''|*[!0-9]*)
+      printf 'cache sidecar %s records no verification time (written by an older collector)' "$meta"
+      return 1 ;;
+  esac
+  if ! end="$(day_end_epoch "$day")" || [ -z "$end" ]; then
+    printf 'cannot compute the end of %s' "$day"
+    return 1
+  fi
+  case "$end" in
+    ''|*[!0-9]*)
+      printf 'cannot compute the end of %s' "$day"
+      return 1 ;;
+  esac
+  if [ "$verified" -lt "$end" ]; then
+    stamp="$(date -u -d "@$verified" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null \
+             || date -u -r "$verified" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null \
+             || printf 'epoch %s' "$verified")"
+    printf 'the cache was last confirmed against the server at %s, before %s ended' "$stamp" "$day"
+    return 1
+  fi
+  return 0
+}
+
 # Days already present in the clone, one per line, sorted.
 published_days() {
   [ -d "$WORK_DIR/data/$VENDOR" ] || return 0
@@ -376,9 +475,11 @@ published_days() {
 }
 
 # Completed days still in the raw cache and inside the publishing window.
+# "Completed" means more than "in the past": the cached copy must also be
+# known to be the whole day (day_finality), or the day is skipped for now.
 cached_days() {
   [ -d "$RAW_DIR" ] || return 0
-  local f day
+  local f day why
   for f in "$RAW_DIR"/nhp_server_xdp-*.log.gz; do
     [ -e "$f" ] || continue
     day="$(basename "$f")"
@@ -392,6 +493,15 @@ cached_days() {
     # ISO dates compare correctly as strings.
     [[ "$day" < "$TODAY" ]] || continue
     [[ "$day" < "$SINCE" ]] && continue
+    # A day whose cache was never confirmed after the day ended is not
+    # skipped silently: the log line says why, because a day that stays
+    # unpublished ages towards the raw cache's 90-day prune and the reason
+    # is the only thing that tells an operator whether to wait for the
+    # collector or to look at it.
+    if [ "$ALLOW_UNFINAL" -eq 0 ] && ! why="$(day_finality "$day")"; then
+      log "info" "skipping $day: $why"
+      continue
+    fi
     printf '%s\n' "$day"
   done | sort
 }
@@ -441,6 +551,22 @@ head_file_sha() {
   "${GIT[@]}" -C "$WORK_DIR" show "HEAD:$rel" | gzip -dc | sha256_of_stdin
 }
 
+# manifest_coverage prints the "coverage" value of a manifest on disk, or
+# nothing when it cannot be read (which then never equals a staged value, so
+# the day is republished rather than skipped).
+manifest_coverage() {
+  [ -r "$1" ] || return 0
+  sed -n 's/.*"coverage": *"\([a-z]*\)".*/\1/p' "$1" | head -1
+}
+
+# head_manifest_coverage prints the "coverage" value of the manifest in HEAD.
+head_manifest_coverage() {
+  local day="$1" rel
+  rel="$(data_rel "$day")"
+  "${GIT[@]}" -C "$WORK_DIR" show "HEAD:${rel%.jsonl.gz}.manifest.json" 2>/dev/null \
+    | sed -n 's/.*"coverage": *"\([a-z]*\)".*/\1/p' | head -1
+}
+
 push_with_retry() {
   local attempt
   for attempt in 1 2 3; do
@@ -475,7 +601,7 @@ publish_day() {
   mkdir -p "$stage"
   chmod 0700 "$stage"
 
-  local removals args out
+  local removals args out unfinal_why
   removals="$(removals_file)"
   # Checked again per day, not only once per run: the list is re-read for
   # every day, and a list that became unreadable between two days must not
@@ -483,6 +609,18 @@ publish_day() {
   require_removals_usable
   args=(-in "$input" -day "$day" -out "$stage" -own "$DENY_FILE"
         -id "$COMPONENT" -component "$COMPONENT" -vendor "$VENDOR" -since "$SINCE")
+  # A raw-cache day that reached this point without being known to be the
+  # whole day is either an --allow-unfinal run or a --stage-only review
+  # (which publishes nothing); in both cases the exporter is told, so the
+  # manifest says partial rather than complete. The exporter cannot see a
+  # missing tail on its own: a log that stops mid-day looks like a quiet
+  # last hour. A re-export of the already-published file is not judged
+  # here — it re-sanitizes what the dataset already holds and makes no
+  # claim about the raw cache.
+  if [ "$input" = "$(raw_file "$day")" ] && ! unfinal_why="$(day_finality "$day")"; then
+    args+=(-incomplete)
+    log "warn" "$day is not known to be the finished day ($unfinal_why); exporting it as partial coverage"
+  fi
   if [ -e "$removals" ] || [ -L "$removals" ]; then
     args+=(-removals "$removals")
   fi
@@ -508,9 +646,19 @@ publish_day() {
     return 0
   fi
 
-  local staged="$stage/$day.jsonl.gz" sha head_sha
+  local staged="$stage/$day.jsonl.gz" sha head_sha staged_cov head_cov
   sha="$(uncompressed_sha "$staged")"
-  if head_sha="$(head_file_sha "$day")" && [ "$head_sha" = "$sha" ]; then
+  staged_cov="$(manifest_coverage "$stage/$day.manifest.json")"
+  head_cov=""
+  if head_sha="$(head_file_sha "$day")"; then
+    head_cov="$(head_manifest_coverage "$day" || true)"
+  fi
+  # Identical bytes are not enough to skip: the coverage label has to match
+  # too. A day published as partial by --allow-unfinal and confirmed
+  # afterwards holds exactly the bytes the cache already had, so without
+  # this the label could never be upgraded by a re-export — the mislabel
+  # would be as permanent as the one this gate exists to prevent.
+  if [ "$head_sha" = "$sha" ] && [ "$head_cov" = "$staged_cov" ]; then
     log "info" "$day is already published with identical content; skipping"
     return 0
   fi
@@ -669,6 +817,14 @@ while IFS= read -r day; do
   if [ "$MODE" = "re-export" ] || [ "$MODE" = "re-export-all" ]; then
     if [ -r "$(raw_file "$day")" ]; then
       input="$(raw_file "$day")"
+      # Re-exporting from the raw cache makes the same claim a daily run
+      # makes — that this file is the whole day — so it passes the same
+      # gate. (The fallback below makes no such claim: it re-sanitizes what
+      # is already published.)
+      if [ "$ALLOW_UNFINAL" -eq 0 ] && ! unfinal_why="$(day_finality "$day")"; then
+        refuse_day "$day" "raw cache for $day is not known to be the finished day ($unfinal_why); refusing to re-export it from the cache (run the collector, or pass --allow-unfinal to publish it as partial)"
+        continue
+      fi
     else
       # The raw cache has aged out: redo the day from the published,
       # already-sanitized file. The sanitizer is idempotent, so this applies

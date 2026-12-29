@@ -30,7 +30,12 @@
 #      and parses (date|size|mtime) tuples.
 #   3. For every (source, date) the local cache is missing, smaller than
 #      the remote, OR has today's UTC date, runs `get <date>`, validates
-#      the last line, gzips, and writes the cache atomically.
+#      the last line, gzips, and writes the cache atomically. Every day the
+#      remote still lists has its sidecar (.log.gz.meta) stamped with the
+#      time at which the cache was last confirmed to equal the remote file —
+#      after a pull, and also after a past day is found unchanged — because
+#      xdpstats-publish.sh publishes a day only once that stamp is at or
+#      after the end of the day (see write_meta).
 #   4. Runs `xdplog-report site` to rebuild the static site from the cache,
 #      passing -geo-mmdb when the GeoLite2 database is present on the relay
 #      (installed on the relay by the deploy-xdpstats job from S3, or unpacked
@@ -137,6 +142,49 @@ log() {
 }
 vlog() { [ "$VERBOSE" -eq 1 ] && log "debug" "$*"; log "info" "$*"; }
 
+# write_meta writes one day's sidecar, atomically, as three tab-separated
+# fields:
+#
+#   <remote size> <remote mtime> <verified_at>
+#
+# The first two are what the server reported for the day; verified_at is the
+# UTC epoch second at which this cache entry was last *confirmed* to equal the
+# remote file — either by pulling it (write_meta after the rename) or by
+# seeing the remote's (size, mtime) still match it on a later run (the
+# "cached, skip" path).
+#
+# verified_at is what lets xdpstats-publish.sh tell a finished day from a
+# truncated one. The .gz's own mtime cannot: it is deliberately pinned to the
+# remote log's mtime, which is the moment the daemon last *wrote* to that
+# day's log and therefore always falls inside the day. A copy pulled at 23:20
+# is missing the day's last 40 minutes, and nothing about the file itself
+# says so — only the time of the pull that produced (or re-confirmed) it
+# does. The publisher publishes a day only once its sidecar carries a
+# verified_at at or after the end of that day.
+#
+# The sidecar's mtime is pinned to the remote mtime, as before, so it ages
+# with its cache file under the retention find.
+write_meta() {
+  local meta="$1" size="$2" mtime="$3" verified="$4"
+  local tmp="${meta}.tmp.$$"
+  if ! printf '%s\t%s\t%s\n' "$size" "$mtime" "$verified" >"$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  if ! chmod 0640 "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  # Match the .gz's mtime so the sidecar and its cache file age together
+  # under find -mtime (otherwise the meta gets pruned first and we end up
+  # re-pulling for no reason).
+  if ! touch -d "@$mtime" "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  mv "$tmp" "$meta"
+}
+
 mkdir -p "$RAW_DIR" "$WEB_DIR"
 chmod 0700 "$RAW_DIR"
 touch "$LOG_FILE"
@@ -231,8 +279,9 @@ while read -r name user host log_dir || [ -n "$name" ]; do
   while IFS=$'\t' read -r date size mtime; do
     case "$date" in ''|[!0-9]*) continue ;; esac
     cache="$src_raw/${prefix}-${date}.log.gz"
-    # Sidecar recording the (size, mtime) the server reported for this day
-    # at the moment we pulled it.
+    # Sidecar recording the (size, mtime) the server reported for this day,
+    # and when this cache entry was last confirmed to equal the remote file.
+    # See write_meta.
     meta="$cache.meta"
     need_pull=0
     if [ ! -f "$cache" ] || [ ! -f "$meta" ]; then
@@ -258,7 +307,22 @@ while read -r name user host log_dir || [ -n "$name" ]; do
     fi
 
     if [ "$need_pull" -eq 0 ]; then
-      vlog "$name/$date: cached, skip"
+      # The remote still reports exactly what we cached, and this is not
+      # today: the daemon rotates its log daily, so a past day's file cannot
+      # grow any more, and the cache is therefore the finished day. Record
+      # that confirmation — without it the publisher has no way to tell a
+      # copy pulled at 23:20 (missing the day's last 40 minutes) from one
+      # confirmed after the day ended, because the cache file's mtime is
+      # pinned to the remote log's last write, which is always inside the
+      # day. A sidecar that cannot be written is a failure: the day would
+      # silently stay unpublishable.
+      verified_at="$(date -u +%s)"
+      if ! write_meta "$meta" "$cached_size" "$cached_mtime" "$verified_at"; then
+        log "error" "$name/$date: could not record the verification time in $meta"
+        any_failed=1
+        continue
+      fi
+      vlog "$name/$date: cached, skip (confirmed equal to remote at $verified_at)"
       continue
     fi
 
@@ -320,21 +384,16 @@ while read -r name user host log_dir || [ -n "$name" ]; do
       continue
     fi
     mv "$gztmp" "$cache"
-    # Record what the server reported for this day BEFORE considering the
-    # pull complete. If the process dies between the rename and here, the
-    # next run sees a cache with no sidecar and re-pulls, which is right.
-    printf '%s\t%s\n' "$size" "$mtime" >"${meta}.tmp.$$"
-    chmod 0640 "${meta}.tmp.$$"
-    # Match the .gz's mtime so the sidecar and its cache file age together
-    # under find -mtime (otherwise the meta gets pruned first and we end up
-    # re-pulling for no reason).
-    if ! touch -d "@$mtime" "${meta}.tmp.$$"; then
-      log "error" "$name/$date: touch -d @${mtime} on cache meta failed"
-      rm -f "$tmp" "${meta}.tmp.$$"
+    # Record what the server reported for this day, and when we pulled it,
+    # BEFORE considering the pull complete. If the process dies between the
+    # rename and here, the next run sees a cache with no sidecar and
+    # re-pulls, which is right.
+    if ! write_meta "$meta" "$size" "$mtime" "$(date -u +%s)"; then
+      log "error" "$name/$date: could not write the cache meta $meta"
+      rm -f "$tmp"
       any_failed=1
       continue
     fi
-    mv "${meta}.tmp.$$" "$meta"
     rm -f "$tmp"
     any_pulled=1
   done <<<"$list_out"

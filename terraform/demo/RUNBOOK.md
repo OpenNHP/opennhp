@@ -2641,6 +2641,47 @@ month. Afterwards read `data/opennhp/COVERAGE.md` in the dataset: the missing
 days between the first published day and yesterday are the days that were
 already pruned before publishing was enabled.
 
+### A day that is not published yet: the cache is not known to be final
+
+A day is published only once its cached copy is known to be the **whole** day,
+not merely a day in the past. The collector pulls hourly, so yesterday's
+cache file is normally the copy taken at 23:20 and only becomes final after
+the 00:20 run; when that run does not land (the server is mid-deploy, the SSH
+pull failed, the collector lost its lock) the 01:10 publisher run would
+otherwise export a day missing its last minutes with a manifest that says
+`"coverage": "complete"` — nothing in the log text shows a missing tail — and
+the dataset's history would keep that truncated version for ever, mislabelled,
+with the full day committed on top of it later.
+
+So the publisher reads the third field of the collector's sidecar
+(`~/xdpstats/raw/server/nhp_server_xdp-<day>.log.gz.meta`:
+`<remote size> <remote mtime> <verified_at>`), the UTC epoch second at which
+the cache was last confirmed to equal the server's file — by a pull, or by a
+later run finding the remote's `(size, mtime)` unchanged. A past day's log
+cannot grow any more, so a `verified_at` at or after `<day+1>T00:00:00Z` means
+the cache is the finished day. A day without one is **skipped, not refused**:
+`publish.log` says why, nothing is written to `publish.failed`, the run exits
+0, and the next collector tick (or the next deploy, which runs the collector
+once) confirms it and the following publisher run publishes it.
+
+Consequences worth knowing:
+
+- A sidecar written by an older collector has no `verified_at`; every day the
+  server still lists is stamped by the first run of the new collector, so the
+  14-day window is fine after the next deploy. A cached day **older than the
+  server's retention** can never be confirmed again.
+- `--re-export <day>` from the raw cache is held to the same gate (the
+  refusal is per day and names the reason). Re-exporting the *published*
+  file, which the publisher falls back to once the raw cache has aged out,
+  makes no claim about the cache and is not gated.
+- `xdpstats-publish.sh --allow-unfinal` publishes such days anyway, labelled
+  `partial` (the exporter's `-incomplete`). It is a flag, never an
+  environment setting, so it cannot be inherited from
+  `/etc/nhp-xdpstats-dataset`. Once a day has been confirmed, an ordinary run
+  upgrades the label to `complete` even though the bytes are unchanged.
+- `--stage-only` is not gated — it publishes nothing — but a staged day whose
+  cache is not known to be final is staged, and printed, as `partial`.
+
 ### A removal request
 
 The removal list is **private to the relay**:
@@ -2780,6 +2821,10 @@ causes:
   staged since the last publish run wiped `export/`. The timer is untouched:
   run the deploy with `dataset_publish_enable=no` to stage a day, review it,
   then enable. Once `publisher.reviewed` exists this gate is not asked again.
+- **`raw cache for <day> is not known to be the finished day`** — see *A day
+  that is not published yet*. A per-day refusal from `--re-export`; the daily
+  run skips such a day instead of refusing it. Run the collector
+  (`sudo systemctl start xdpstats.service`) or pass `--allow-unfinal`.
 - **`refused day(s): <day> …`** — one or more days were refused. **This is per
   day**: the days around them were still published and pushed, and the run
   exits non-zero so the unit goes red. An old day with one unparseable line

@@ -16,6 +16,12 @@
 #   * a removal list that exists but cannot be read stops the run, the
 #     --staged-day gate and any publication (it must not be silently dropped);
 #   * --backfill covers every completed day in the cache;
+#   * a day whose cached copy was never confirmed against the server after
+#     the day ended (the 00:20 pull did not land, an older sidecar, no
+#     sidecar) is not published at all — not by a daily run, not by
+#     --re-export — unless --allow-unfinal is passed, which publishes it
+#     labelled partial; and a re-export of the published file, which makes
+#     no claim about the raw cache, is not held to that gate;
 #   * a PASS event never reaches a published file;
 #   * every published line is one JSON object (the .jsonl.gz name promises
 #     JSON Lines, and the exporter's own second pass refuses anything else);
@@ -37,6 +43,12 @@ trap 'rm -rf "$T"' EXIT
 
 pass() { printf 'ok   %s\n' "$1"; }
 fail() { printf 'FAIL %s\n' "$1" >&2; exit 1; }
+
+# epoch_of "YYYY-MM-DD HH:MM:SS" prints that UTC instant as epoch seconds
+# (GNU date first, BSD date second, like the script's own date_shift).
+epoch_of() {
+  date -u -d "$1" +%s 2>/dev/null || date -u -j -f "%Y-%m-%d %H:%M:%S" "$1" +%s
+}
 
 date_shift() {
   local day="$1" delta="$2" sign="" n
@@ -99,6 +111,20 @@ write_day() {
     echo "00:02:00 server.opennhp.org [NHP-PASS] REASON=NHP_DEFAULT SRC=192.0.2.99 DST=203.0.113.10 LEN=128 PROTO=UDP SPT=62201 DPT=62206 RELAY=0"
     if [ -n "$extra" ]; then echo "$extra"; fi
   } | gzip -c >"$RAW/nhp_server_xdp-$day.log.gz"
+  # The collector's sidecar, as it looks for a day whose cache has been
+  # confirmed against the server after the day ended: the publisher refuses
+  # to publish anything else from the raw cache.
+  stamp_meta "$day" "$(date -u +%s)"
+}
+
+# stamp_meta writes a sidecar for <day> with verification time <epoch>.
+stamp_meta() {
+  printf '1000\t2000\t%s\n' "$2" >"$RAW/nhp_server_xdp-$1.log.gz.meta"
+}
+
+# manifest_of prints a published day's manifest.
+manifest_of() {
+  git --git-dir="$T/remote.git" show "main:data/opennhp/${1:0:4}/${1:5:2}/$1.manifest.json"
 }
 
 write_day "$D1"
@@ -398,6 +424,88 @@ run_publish
 [ ! -d "$T/dataset/.git/rebase-merge" ] || fail "the rebase is still in progress after the second run"
 published | grep -q "data/opennhp/${D5:0:4}/${D5:5:2}/$D5.jsonl.gz" || fail "$D5 was not published by the run after the conflict"
 pass "a failed rebase is aborted, and the next run publishes the day"
+
+echo "== a day whose cache was never confirmed after the day ended is not published =="
+# The 00:20 pull did not land (the server was mid-deploy, the SSH pull
+# failed, the collector lost its lock): the cache still holds the 23:20 copy,
+# which is missing the day's last 40 minutes, and nothing in the log text
+# shows it. Publishing it would put a truncated day into the dataset's
+# history labelled "coverage": "complete", for ever.
+D6="$(date_shift "$TODAY" -7)"
+D7="$(date_shift "$TODAY" -6)"
+D8="$(date_shift "$TODAY" -8)"
+write_day "$D6"
+write_day "$D7"
+write_day "$D8"
+stamp_meta "$D6" "$(epoch_of "$D6 23:20:00")"
+# D7's sidecar was written by an older collector: no verification time.
+printf '1000\t2000\n' >"$RAW/nhp_server_xdp-$D7.log.gz.meta"
+# D8 has no sidecar at all (the collector died between the rename and the
+# sidecar write).
+rm -f "$RAW/nhp_server_xdp-$D8.log.gz.meta"
+BEFORE="$(commits)"
+run_publish
+[ "$(commits)" = "$BEFORE" ] || fail "an unfinished day was published ($BEFORE -> $(commits))"
+for d in "$D6" "$D7" "$D8"; do
+  if published | grep -q "$d"; then
+    fail "$d was published although its cache was never confirmed after the day ended"
+  fi
+done
+[ ! -f "$T/publish.failed" ] || fail "an unfinished day was recorded as a failure; it is a 'not yet', not a refusal"
+grep -q "skipping $D6" "$T/publish.log" || fail "the log does not say why $D6 was skipped"
+grep -q "skipping $D7" "$T/publish.log" || fail "the log does not say why $D7 was skipped"
+pass "a truncated day is skipped, with the reason logged and no failure marker"
+
+echo "== re-export refuses the same raw cache =="
+if run_publish --re-export "$D6"; then
+  fail "--re-export published a day from a cache that is not known to be final"
+fi
+grep -q "$D6" "$T/publish.failed" || fail "the re-export refusal was not recorded in the failure marker"
+if published | grep -q "$D6"; then
+  fail "$D6 was published by a refused re-export"
+fi
+pass "an explicit re-export is held to the same gate"
+
+echo "== --allow-unfinal publishes it, labelled partial =="
+run_publish --allow-unfinal
+for d in "$D6" "$D7" "$D8"; do
+  published | grep -q "data/opennhp/${d:0:4}/${d:5:2}/$d.jsonl.gz" || fail "--allow-unfinal did not publish $d"
+  manifest_of "$d" | grep -q '"coverage": "partial"' || fail "$d was published as complete coverage"
+  manifest_of "$d" | grep -q '"partial"' || fail "$d's manifest carries no partial flag"
+done
+BEFORE="$(commits)"
+run_publish
+[ "$(commits)" = "$BEFORE" ] || fail "an ordinary run republished a day that --allow-unfinal already published"
+pass "--allow-unfinal publishes the day as partial, and an ordinary run leaves it alone"
+
+echo "== confirming the cache after the day ended publishes the day as complete =="
+# The next collector run finds the remote unchanged and stamps the sidecar;
+# from then on the day is the finished day and is published normally.
+stamp_meta "$D6" "$(date -u +%s)"
+stamp_meta "$D7" "$(date -u +%s)"
+stamp_meta "$D8" "$(date -u +%s)"
+run_publish
+# D6, D7 and D8 were published by --allow-unfinal with the very bytes the
+# cache still holds, so there is nothing to add to the data — but the label
+# was "partial" only because the cache was not known to be final, and it now
+# is. Identical bytes must not pin a stale label: the run upgrades it.
+for d in "$D6" "$D7" "$D8"; do
+  manifest_of "$d" | grep -q '"coverage": "complete"' || fail "$d's coverage label was not upgraded once its cache was confirmed"
+done
+BEFORE="$(commits)"
+for d in "$D6" "$D7" "$D8"; do
+  run_publish --re-export "$d"
+done
+[ "$(commits)" = "$BEFORE" ] || fail "re-exporting a confirmed, already-complete day added commits"
+pass "a confirmed day is published as complete coverage, and re-exporting it is a no-op"
+
+echo "== re-exporting the published file needs no cache confirmation =="
+# The raw cache has aged out: the day is redone from the published,
+# already-sanitized file, which makes no claim about the raw cache.
+rm -f "$RAW/nhp_server_xdp-$D6.log.gz" "$RAW/nhp_server_xdp-$D6.log.gz.meta"
+run_publish --re-export "$D6"
+manifest_of "$D6" | grep -q '"coverage": "complete"' || fail "re-exporting the published file downgraded the coverage label"
+pass "a re-export from the published file keeps its coverage label"
 
 echo
 echo "all xdpstats-publish tests passed"

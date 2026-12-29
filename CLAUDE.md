@@ -1023,6 +1023,52 @@ IPs anywhere, and `xdpstats-collect.sh` prunes it at 90 days while nhp-server
 itself keeps 14 days / 256 MiB. A day that is not published is a day that
 becomes unrecoverable.
 
+**A day is published only once its cached copy is known to be the whole day,
+not merely a day in the past.** The collector pulls hourly
+(`OnCalendar=*-*-* *:20:00`), so yesterday's cache file is normally the copy
+taken at 23:20 and only becomes final after the 00:20 run; when that run does
+not land — the server is mid-deploy, the SSH pull fails, the collector lost its
+lock — the 01:10 publisher run (or any hour, since the timer is
+`Persistent=true` and fires immediately on a catch-up or a first enable) would
+export a day missing its last ~40 minutes with a manifest that says
+`"coverage": "complete"`, because nothing in the log text shows a missing
+tail: `dayFlags` only sets `partial` for a restart or an exhausted budget. The
+dataset's history would keep that truncated version for ever, mislabelled,
+with the full day committed on top of it by a later run.
+
+- The collector therefore stamps every sidecar
+  (`raw/<source>/<prefix>-<day>.log.gz.meta`) with a third field, `verified_at`
+  — the UTC epoch second at which the cache was last **confirmed** to equal the
+  server's file: after a pull, and after a past day is found unchanged
+  (`write_meta` in `xdpstats-collect.sh`). The cache file's own mtime cannot
+  carry this: it is pinned to the remote log's last write, which is always
+  inside the day.
+- `day_finality` (`xdpstats-publish.sh`) publishes a day from the raw cache
+  only when `verified_at` is at or after `<day+1>T00:00:00Z`; a past day's log
+  cannot grow any more, so that confirmation means the cache is the finished
+  day. A day without one — no sidecar, a sidecar from an older collector, a
+  verification from inside the day — is **skipped, not refused**: the reason
+  goes to `publish.log`, nothing is written to `publish.failed`, the run exits
+  0, and the next collector tick (or the deploy, which runs the collector once)
+  confirms it.
+- `--re-export <day>` from the raw cache passes the same gate (a per-day
+  refusal naming the reason). The fallback that re-sanitizes the *published*
+  file makes no claim about the cache and is not gated.
+- `--allow-unfinal` publishes such a day anyway, labelled `partial` through
+  the exporter's new `-incomplete` flag (`dayFlags`). It is a flag and not an
+  environment setting so it can never be inherited from
+  `/etc/nhp-xdpstats-dataset`. No new manifest flag value is introduced: the
+  schema is closed, so the vocabulary stays `partial` / `restart`.
+- A day published as `partial` by `--allow-unfinal` is upgraded to `complete`
+  by an ordinary run once the cache is confirmed, even though the bytes are
+  unchanged: the "already published" skip now compares the manifest's
+  `coverage` as well as the uncompressed sha256, so identical data cannot pin
+  a stale label.
+- `--stage-only` is not gated (it publishes nothing), but a staged day whose
+  cache is not known to be final is staged, and printed, as `partial`.
+- A cached day **older than the server's 14-day retention** can never be
+  confirmed again; it stays unpublished until `--allow-unfinal` is passed.
+
 **All sanitization is in Go, none in the shell script.**
 `xdplog-report export` (new subcommand, `endpoints/xdplog-report/export*.go`,
 standard library only) applies:

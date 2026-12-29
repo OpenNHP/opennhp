@@ -381,6 +381,7 @@ func runExport(args []string, stdout io.Writer) error {
 	maxBytes := fs.Int64("max-bytes", 50<<20, "refuse to publish a compressed file larger than this")
 	strict := fs.Bool("strict", true, "refuse the day when any line could not be parsed")
 	since := fs.String("since", defaultSiteSince, "earliest day to export, YYYY-MM-DD (empty disables the floor)")
+	incomplete := fs.Bool("incomplete", false, "the input is not known to be the whole day: force coverage=partial")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -441,8 +442,10 @@ func runExport(args []string, stdout io.Writer) error {
 	}
 
 	// The flags come from the sanitized text, so a day is described by what is
-	// actually published rather than by what the raw log contained.
-	flags, coverage, err := dayFlags(lines, *day)
+	// actually published rather than by what the raw log contained. -incomplete
+	// adds what the text cannot show: that the caller knows this file is not
+	// the whole day.
+	flags, coverage, err := dayFlags(lines, *day, *incomplete)
 	if err != nil {
 		cleanup()
 		return err
@@ -620,7 +623,20 @@ func sanitizeFile(path string, s *sanitizer) ([]string, exportCounts, error) {
 }
 
 // dayFlags derives the manifest coverage/flags from the published records.
-func dayFlags(lines []string, day string) ([]string, string, error) {
+//
+// incomplete is the one thing the records cannot show. The analyzer can only
+// see a restart or an exhausted event-log budget inside the file it was
+// given; it cannot see that the file stops before the day does — a log copied
+// while the daemon was still writing it ends mid-day and looks exactly like a
+// quiet last hour. A caller that knows its input is not known to be the whole
+// day (the publisher's raw cache was never confirmed against the server
+// after the day ended) passes -incomplete, and the day is published as
+// partial instead of complete.
+//
+// The manifest's flag vocabulary is left alone: "partial" and "restart" are
+// the values this exporter has always written, and the manifest schema is
+// closed, so there is nowhere to record *why* the day is partial.
+func dayFlags(lines []string, day string, incomplete bool) ([]string, string, error) {
 	var text strings.Builder
 	for _, l := range lines {
 		t, rule := recordText(l)
@@ -639,7 +655,7 @@ func dayFlags(lines []string, day string) ([]string, string, error) {
 		return nil, "", validationError("%d sanitized line(s) do not parse; refusing to publish the day", rep.BadLines)
 	}
 	var flags []string
-	if len(rep.Restarts) > 0 || len(rep.BudgetExhausted) > 0 {
+	if len(rep.Restarts) > 0 || len(rep.BudgetExhausted) > 0 || incomplete {
 		flags = append(flags, "partial")
 	}
 	if len(rep.Restarts) > 0 {

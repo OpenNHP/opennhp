@@ -159,6 +159,45 @@ func TestExportFlagsRestartsAndBudget(t *testing.T) {
 	}
 }
 
+// TestExportIncompleteForcesPartial pins the one thing the records cannot
+// show: a log that stops before the day does looks exactly like a quiet last
+// hour, so a caller that knows its input is not the whole day says so with
+// -incomplete and the manifest must not claim complete coverage.
+func TestExportIncompleteForcesPartial(t *testing.T) {
+	dir := setup(t)
+	in := writeGz(t, dir, "nhp_server_xdp-2026-11-11.log.gz", strings.Join(realLines, "\n")+"\n")
+	out := filepath.Join(dir, "out")
+	stdout := runExportOK(t, in, "2026-11-11", out, dir, "-incomplete")
+	man, _ := readManifest(t, filepath.Join(out, "2026-11-11.manifest.json"))
+	if man.Coverage != "partial" || len(man.Flags) != 1 || man.Flags[0] != "partial" {
+		t.Fatalf("coverage/flags = %q/%v, want partial/[partial]", man.Coverage, man.Flags)
+	}
+	if !strings.Contains(stdout, "coverage=partial") {
+		t.Errorf("stdout does not report partial coverage: %q", stdout)
+	}
+	// Only the coverage label changes: the same input without -incomplete is
+	// complete, and a day that is already partial for a restart stays
+	// [partial restart] — "partial" is not duplicated.
+	plain := filepath.Join(dir, "plain")
+	runExportOK(t, in, "2026-11-11", plain, dir)
+	manPlain, _ := readManifest(t, filepath.Join(plain, "2026-11-11.manifest.json"))
+	if manPlain.Coverage != "complete" || len(manPlain.Flags) != 0 {
+		t.Fatalf("without -incomplete: coverage/flags = %q/%v, want complete/[]", manPlain.Coverage, manPlain.Flags)
+	}
+
+	restartLines := []string{
+		"00:01:00 server.opennhp.org [NHP-STAT] VERDICT=DROP REASON=TCP_OTHER WINDOW=60s PKTS=10 LOGGED=1 TOTAL=500",
+		"00:02:00 server.opennhp.org [NHP-STAT] VERDICT=DROP REASON=TCP_OTHER WINDOW=60s PKTS=10 LOGGED=1 TOTAL=100",
+	}
+	in2 := writeGz(t, dir, "nhp_server_xdp-2026-11-12.log.gz", strings.Join(restartLines, "\n")+"\n")
+	out2 := filepath.Join(dir, "out2")
+	runExportOK(t, in2, "2026-11-12", out2, dir, "-incomplete")
+	man2, _ := readManifest(t, filepath.Join(out2, "2026-11-12.manifest.json"))
+	if man2.Coverage != "partial" || len(man2.Flags) != 2 || man2.Flags[0] != "partial" || man2.Flags[1] != "restart" {
+		t.Fatalf("restart + -incomplete: coverage/flags = %q/%v, want partial/[partial restart]", man2.Coverage, man2.Flags)
+	}
+}
+
 func TestExportSignsManifest(t *testing.T) {
 	dir := setup(t)
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)

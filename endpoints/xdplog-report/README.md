@@ -650,6 +650,18 @@ them exactly as they do to a log line. The current rules are
 `sanitization v3` (v2 dropped PASS events; v3 made the published lines JSON
 objects).
 
+**`coverage` / `flags` come from the sanitized text, with one exception.**
+A restart or an exhausted event-log budget inside the file makes the day
+`partial` (flags `partial`, plus `restart` for a restart). What the records
+cannot show is a file that simply stops before the day does: a log copied
+while the daemon was still writing it looks exactly like a quiet last hour, so
+an export of such a copy would claim `complete`. A caller that knows its
+input is not known to be the whole day passes `-incomplete`, and the manifest
+is written as `partial` instead. The publisher uses it for a day whose raw
+cache was never confirmed against the server after the day ended
+(`xdpstats-publish.sh --allow-unfinal`). No new flag value is introduced: the
+manifest schema is closed and the vocabulary stays `partial` / `restart`.
+
 Before it exits it re-reads the file it just wrote, with only the deny lists,
 and refuses (exit code 3, output deleted, error names the line number and the
 rule but never the content) if a line is not a JSON record, if an own address,

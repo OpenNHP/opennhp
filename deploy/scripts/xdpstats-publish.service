@@ -18,7 +18,9 @@
 # dataset_publish=disable is the one way to turn it off. The first enable
 # needs dataset_publish_enable=yes and a day staged for review by an earlier
 # run; once a day has been reviewed, ~/xdpstats/publisher.reviewed records it
-# and later deploys leave the timer running.
+# and later deploys leave the timer running. The switch is only written as 1
+# in the same command that enables the timer, so a deploy that fails one of
+# its gates never leaves it on with nothing scheduled.
 #
 # OnFailure is deliberately unset: there is no alerting channel in the demo
 # stack yet. A failed run shows up as a failed unit, a line in

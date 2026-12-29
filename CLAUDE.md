@@ -1001,7 +1001,10 @@ out of the web root because a hash of an IPv4 address is reversible — so
 `dataset_privacy_signoff` input carries a reference (URL or issue/PR
 reference) to the maintainers' recorded decision to publish them; the
 reference is written to `~/xdpstats/publisher.privacy-approved` on the relay
-and to the run summary. A relay whose timer was enabled before the gate
+and to the run summary. A refusal leaves **both** switches off — the publish
+switch is written as `0` before the first gate and only turned on together
+with the timer (see *The switch is only ever on where the timer is enabled*
+below). A relay whose timer was enabled before the gate
 existed gets a `::warning::` instead — the deploy cannot retroactively gate
 it. The user-facing statement of what is published, the limits on reading an
 address (shared, reassigned, spoofed, not an attacker identity), and how to
@@ -1099,7 +1102,8 @@ maintainer's manual `git filter-repo`.
 the workflow's `dataset_publish` input now has three values: **`keep` (the
 default) leaves the relay's switch and timer exactly as they are**, `yes`
 installs and makes sure publishing is on, and **`disable` is the one way to
-stop it** (switch 0, timer disabled, review marker removed). Turning publishing
+stop it** (switch 0, timer disabled, review marker removed, relay's deploy key
+left untouched so a key check can never block the one way to stop publishing). Turning publishing
 off used to be the *default* behaviour of every deploy — both inputs defaulted
 to `no` and the job ran `systemctl disable --now` — with nothing to report it
 (`OnFailure` is deliberately unset), and turning it back on cost two more
@@ -1108,8 +1112,26 @@ deploys because the first daily run had already wiped `export/`.
 is the one mode that runs with publishing off: it sanitizes the most recent
 finished day, prints the manifest and the record count and commits nothing.
 
+**The switch is only ever on where the timer is enabled.** A
+`dataset_publish=yes` run does **not** write `XDPSTATS_DATASET_PUBLISH=1`
+during the install. On a relay with no reviewed first day it writes `0` and
+disables the timer *before the first gate*, and it writes `1` only in the two
+branches that enable the timer — the already-reviewed branch and the final
+enable after the key, sign-off and `--staged-day` gates — in the same remote
+command that runs `systemctl enable --now`, rolling the switch back to `0` if
+enabling fails. So a run that fails the sign-off check, and the ordinary
+stage-for-review run, both leave the relay with **both** switches off. The
+install used to write `1` as soon as `dataset_publish=yes`, before any gate,
+which left every one of those runs with only the disabled timer between it and
+publishing up to 90 days of full third-party source addresses on a manual
+`systemctl start xdpstats-publish.service`; a relay left in that state by such
+a run is repaired by the next `dataset_publish=yes` deploy. `--staged-day`
+answers before the script reads the switch, so Gate 3 works with the switch at
+`0`.
+
 **Staging a day never enables the timer, and the first-day review happens
-once.** The timer is `Persistent=true`, so on a host where it has never run it
+once.** A stage-for-review run leaves the publish switch at `0` as well as the
+timer disabled. The timer is `Persistent=true`, so on a host where it has never run it
 fires the moment it is enabled and publishes every completed day still in the
 raw cache (up to 90) — not only the day that was reviewed. So a deploy with
 `dataset_publish=yes` and `dataset_publish_enable=no` stages the most recent
@@ -1152,10 +1174,22 @@ days ageing towards the 90-day prune. A keep run with the switch on also emits
 a `::warning::` when the last publish run failed
 (`~/xdpstats/publish.failed` or a failed `xdpstats-publish.service`).
 `regenerate_keys=yes` rotates the NHP, demoapp and stats-collector keys and
-leaves this one alone; `rotate_dataset_key=yes`
-(`generate-nhp-keys.sh --rotate-dataset-key`) is the separate opt-in, and the
-new public half has to be registered on nhp-dataset before the next deploy
-installs the private half.
+leaves this one alone.
+
+**A rotation never replaces the key in use in the run that asks for it.**
+`rotate_dataset_key=yes` (`generate-nhp-keys.sh --rotate-dataset-key`) writes
+the new pair to `nhp_dataset_deploy_private_key_pending` /
+`nhp_dataset_deploy_public_key_pending` in `opennhp/demo` and leaves the
+active pair alone. The relay's `~/.ssh/nhp_dataset_key` is the last copy of a
+key GitHub accepts, and the rotation run used to overwrite the secret and then
+— in the same run — the relay, before anybody could register the new public
+half, so the old key no longer existed anywhere. `deploy-xdpstats` promotes the
+pending pair (into the active fields, removing the pending ones) **only after
+`git ls-remote` from the runner succeeds with it**, and installs it then; an
+unregistered pending key is a `::warning::` and nothing is promoted or
+installed. As a second guard, the install refuses to overwrite the relay's key
+when the relay already holds a *different* one and `ls-remote` with the new one
+fails: the step goes red with the relay's key untouched and still working.
 
 **No manifest is signed.** `xdplog-report export` has `-sign-key` and
 nhp-dataset can verify a detached ed25519 signature, but nothing passes a
@@ -1198,8 +1232,9 @@ run (triggered by the `deploy-demo-v2` workflow).
 | `ssh_host_keys` | `infra-demo` workflow on `apply` | CI `known_hosts` for strict host key checking |
 | `stats_collector_ssh_private_key` | `scripts/generate-nhp-keys.sh` (idempotent; ed25519 via `ssh-keygen -t ed25519 -N ""`) | relay host's `~/.ssh/stats_collector_key` (installed by `deploy-xdpstats`); used by `xdpstats-collect.sh` to pull from nhp-server |
 | `stats_collector_ssh_public_key` | same | nhp-server's `~ec2-user/.ssh/authorized_keys` (appended by `deploy-server` with `command=…/nhp-xdplog-export.sh`,no-*); verified to match the private half before install |
-| `nhp_dataset_deploy_private_key` | `scripts/generate-nhp-keys.sh` (idempotent; ed25519 via `ssh-keygen -t ed25519 -N ""`; **not** rotated by `--regenerate`, only by `--rotate-dataset-key`) | relay host's `~/.ssh/nhp_dataset_key` (installed by `deploy-xdpstats`); pushes sanitized XDP logs to `OpenNHP/nhp-dataset` |
+| `nhp_dataset_deploy_private_key` | `scripts/generate-nhp-keys.sh` (idempotent; ed25519 via `ssh-keygen -t ed25519 -N ""`; **not** rotated by `--regenerate`, and `--rotate-dataset-key` does not overwrite it — it writes the `_pending` pair below) | relay host's `~/.ssh/nhp_dataset_key` (installed by `deploy-xdpstats`); pushes sanitized XDP logs to `OpenNHP/nhp-dataset` |
 | `nhp_dataset_deploy_public_key` | same | registered **by hand** on `OpenNHP/nhp-dataset` as a deploy key with write access (see `terraform/demo/RUNBOOK.md`); verified to match the private half before install, and verified against GitHub (`git ls-remote`) on every install that has publishing on |
+| `nhp_dataset_deploy_private_key_pending` / `nhp_dataset_deploy_public_key_pending` | `scripts/generate-nhp-keys.sh --rotate-dataset-key` (the new pair; never touches the active fields) | **not** installed. `deploy-xdpstats` runs `git ls-remote` with it from the runner and, only if GitHub accepts it, promotes it into the active fields and removes both pending fields; otherwise a `::warning::` and nothing changes |
 
 > Cluster 2 has been decommissioned. The corresponding fields
 > (`nhp_jsagent2_*`, `nhp_server2_*`, `nhp_ac2_*`) used to be listed here

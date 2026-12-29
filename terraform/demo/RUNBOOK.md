@@ -2535,8 +2535,9 @@ stages a day therefore never enables the timer.
 1. Deploy with `dataset_publish=yes` and `dataset_publish_enable=no` (the
    default). The job installs the publisher, checks that `git ls-remote`
    succeeds with the deploy key (proving it is registered), runs `--stage-only`
-   and leaves the timer disabled. It does **not** need the privacy sign-off
-   yet: nothing is published and the timer is off. `--stage-only` prints the manifest and the
+   and leaves **both switches off** — `XDPSTATS_DATASET_PUBLISH=0` and the
+   timer disabled. It does **not** need the privacy sign-off
+   yet: nothing is published and both switches are off. `--stage-only` prints the manifest and the
    record count and **no sanitized line** — every line carries a full
    third-party source address, and a workflow log is not a review channel. It
    commits nothing and leaves the staged day in
@@ -2579,9 +2580,21 @@ stages a day therefore never enables the timer.
    succeeds, which it does only when a *previous* run staged a day on this host
    and that file still validates against the current deny and removal lists. A replaced
    relay, an `export/` directory wiped by a daily run, or a list edited since
-   staging all stop here with nothing enabled. Only then does the job enable
-   `xdpstats-publish.timer` and write
-   `/home/ec2-user/xdpstats/publisher.reviewed`.
+   staging all stop here with nothing enabled. Only then does the job write
+   `XDPSTATS_DATASET_PUBLISH=1` **in the same remote command** that enables
+   `xdpstats-publish.timer` (rolling the switch back to 0 if enabling fails),
+   and write `/home/ec2-user/xdpstats/publisher.reviewed`.
+
+   **The switch is never on without the timer.** A `dataset_publish=yes` run
+   does not turn the switch on during the install. On a relay with no reviewed
+   first day it writes `XDPSTATS_DATASET_PUBLISH=0` and disables the timer
+   *before* the first gate, so a run that fails the key check, the sign-off
+   check or the staged-day check — and the ordinary stage-for-review run — all
+   leave the relay with both switches off. An earlier version wrote `1` during
+   the install, which left every one of those runs with only the disabled timer
+   between it and publishing the whole raw cache on a manual
+   `systemctl start xdpstats-publish.service`. A relay left in that state by
+   such a run is repaired by the next `dataset_publish=yes` deploy.
 
 The first timer run fires immediately and pushes the whole cache; after that
 the daily 01:10 UTC run publishes one day at a time.
@@ -2669,25 +2682,51 @@ a key rotation cannot stop publishing as a side effect. Rotating it is its own
 opt-in, `rotate_dataset_key=yes` on the workflow (`--rotate-dataset-key` on
 `scripts/generate-nhp-keys.sh`).
 
-1. Deploy with `rotate_dataset_key=yes` (any `dataset_publish` value; `keep` is
-   enough). The `configure` job writes the new pair to `opennhp/demo` and
-   prints the public half in the job log.
-2. **Before the next deploy**, add that public key on `OpenNHP/nhp-dataset`
-   under Settings → Deploy keys with **Allow write**. The next deploy installs
-   the new private half on the relay; until the public half is registered,
-   `git ls-remote` fails and the deploy job goes red on a relay that has
-   publishing on (it does not install and walk away from a key GitHub rejects).
-3. Deploy again. On a relay that has already been reviewed, the deploy
-   re-installs `~/.ssh/nhp_dataset_key`, checks it against GitHub and leaves
-   publishing running. On a relay that has **not** been reviewed yet it stages
-   a day and leaves the timer disabled; deploy again with
-   `dataset_publish_enable=yes` and the sign-off after reviewing it.
-4. Delete the old deploy key on nhp-dataset.
+**A rotation never replaces the key in use in the run that asks for it.** The
+new pair is written to `nhp_dataset_deploy_private_key_pending` /
+`nhp_dataset_deploy_public_key_pending` in `opennhp/demo`; the active pair and
+the relay's `~/.ssh/nhp_dataset_key` are left exactly as they are. The relay's
+copy is the last copy of a key GitHub accepts, and an earlier version of this
+pipeline overwrote the secret and then — in the same run — the relay, before
+anybody could register the new public half, leaving no working key anywhere and
+no way back. The pending pair is promoted only by a later deploy, and only
+after `git ls-remote` against nhp-dataset succeeds with it.
 
-If a deploy already installed a key GitHub does not accept, publishing is
-stopped until step 2 is done: either register the new public half, or put the
-previous pair back into `nhp_dataset_deploy_private_key` /
-`nhp_dataset_deploy_public_key` in `opennhp/demo` and deploy again.
+1. Deploy with `rotate_dataset_key=yes` (any `dataset_publish` value; `keep` is
+   enough). The `configure` job writes the new pair to the `*_pending` fields
+   and prints the public half in the job log. `deploy-xdpstats` then checks
+   that pending pair against GitHub; it is not registered yet, so the run logs
+   a `::warning::`, promotes nothing and installs nothing new — a relay that is
+   publishing keeps publishing with the current key.
+2. Add that public key on `OpenNHP/nhp-dataset` under Settings → Deploy keys
+   with **Allow write**. There is no deadline: until it is registered, every
+   deploy simply keeps the current key.
+3. Deploy again. `deploy-xdpstats` runs `git ls-remote` with the pending key
+   from the runner; when it succeeds it promotes the pair (the `*_pending`
+   fields become the active ones and are removed from the secret) and installs
+   the new private half on the relay. If `ls-remote` still fails, nothing is
+   promoted and nothing is installed. On a relay that has already been
+   reviewed, publishing is left running; on a relay that has **not** been
+   reviewed yet it stages a day and leaves both switches off (deploy again with
+   `dataset_publish_enable=yes` and the sign-off after reviewing it).
+4. Delete the old deploy key on nhp-dataset once that deploy is green.
+
+Two more guards, both because the relay's key must not be destroyed by a key
+GitHub does not accept:
+
+- The install **refuses to overwrite** `~/.ssh/nhp_dataset_key` when the relay
+  already holds a *different* key and `git ls-remote` with the new one fails.
+  The step goes red with the relay's key untouched and still working.
+- A pending pair is never promoted on a failed `ls-remote`, so a rotation
+  cannot reach the relay at all before it is registered.
+
+**Recovering from a rotation the old pipeline already applied** (the secret's
+active pair is a key GitHub rejects, the relay still holds the working one):
+either register the public half from `nhp_dataset_deploy_public_key`, or put
+the previous pair back into `nhp_dataset_deploy_private_key` /
+`nhp_dataset_deploy_public_key` in `opennhp/demo`, and deploy again. Until
+then the deploy job refuses to replace the relay's key and publishing carries
+on with it.
 
 ### Manifest signing (not configured)
 
@@ -2732,12 +2771,14 @@ causes:
 - **push rejected three times** — the dataset's aggregate bot won every race.
   The next run is idempotent; re-run the unit.
 - **`ls-remote` fails in the deploy** — the deploy key is not registered on
-  nhp-dataset (most often a rotated key whose public half was never added), or
+  nhp-dataset (most often a key whose public half was never added), or
   GitHub rotated a host key (refresh
   `deploy/config-templates/xdpstats/github_known_hosts` from
   `https://api.github.com/meta`). The deploy job fails on this for every
-  install that has the publishing switch on, including `dataset_publish=keep`;
-  see *Key rotation*.
+  install that has the publishing switch on, including `dataset_publish=keep`,
+  and it refuses to replace a different key the relay already holds; a rotated
+  key that is merely waiting to be registered is a `::warning::`, not a
+  failure. See *Key rotation*.
 - **compressed size exceeds 50 MiB** — the per-packet budget on the server was
   raised or the day was pathological. Do not raise `-max-bytes` blindly: a
   GitHub release asset or LFS is the fallback, and that is a dataset-side
@@ -2747,7 +2788,10 @@ causes:
 
 Deploy with **`dataset_publish=disable`** — the one explicit way to stop it:
 the job writes `XDPSTATS_DATASET_PUBLISH=0`, disables the timer and removes
-`publisher.reviewed`. `dataset_publish=keep` (the default) deliberately does
+`publisher.reviewed`. It does **not** touch the relay's deploy key (and does not
+depend on one: with no key in `opennhp/demo` a separate step does the same
+thing), so turning publishing off can never be blocked by a key check.
+`dataset_publish=keep` (the default) deliberately does
 **not** stop publishing: a deploy that does not mention publishing must not
 change it, because nothing would report the change and re-enabling used to cost
 two more deploys. `dataset_publish_enable=no` no longer stops anything either;

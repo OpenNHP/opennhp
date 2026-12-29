@@ -50,7 +50,10 @@
 # publishing state alone, "yes" to make sure it is on, and "disable" to stop
 # it). The timer is a second switch: staging a day never enables it, because a
 # Persistent=true timer that has never run fires immediately and would publish
-# the whole raw cache seconds after the review output.
+# the whole raw cache seconds after the review output. The two are written
+# together: a dataset_publish=yes run leaves the switch at 0 until it enables
+# the timer (after the key, sign-off and staged-day gates), so a run that
+# fails a gate, and the stage-for-review run, never leave this switch on.
 #
 # A refusal is per day. When the exporter refuses one day, that day is not
 # published, the refusal is recorded in the publish.failed marker, and the run

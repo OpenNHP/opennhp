@@ -39,6 +39,13 @@
 # the reason logged, and published by a later run. --allow-unfinal publishes
 # such a day anyway, labelled partial.
 #
+# A sidecar written by a collector that predates that field has two fields
+# and can never be confirmed by a later collector run once the server has
+# aged the day out of its own retention, so those days are judged from the
+# cache file's own ctime — the time of the pull that produced it — instead
+# (see legacy_sidecar_finality). A day whose cache file cannot show a pull
+# at or after the end of the day is skipped like any other unconfirmed day.
+#
 # Modes:
 #   (default)          every completed UTC day in the raw cache, one commit each
 #   --backfill         the same, pushing once per month instead of once per day
@@ -407,6 +414,32 @@ day_end_epoch() {
   date -u -j -f "%Y-%m-%d %H:%M:%S" "$next 00:00:00" +%s
 }
 
+# file_epoch prints one of <file>'s timestamps as epoch seconds: kind m is
+# the mtime, kind c the inode change time (ctime). GNU stat first, BSD stat
+# second, like date_shift. Prints nothing and returns 1 when neither form
+# works or the answer is not a number, so a caller can fail closed on it.
+file_epoch() {
+  local f="$1" kind="$2" v
+  case "$kind" in
+    m) v="$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null || true)" ;;
+    c) v="$(stat -c %Z "$f" 2>/dev/null || stat -f %c "$f" 2>/dev/null || true)" ;;
+    *) return 1 ;;
+  esac
+  case "$v" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  printf '%s\n' "$v"
+}
+
+# epoch_stamp prints <epoch> as YYYY-MM-DDTHH:MM:SSZ for a log line or a
+# reason string. GNU date first, BSD date second; the raw number is the
+# fallback so a caller never has to handle an empty stamp.
+epoch_stamp() {
+  date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null \
+    || date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null \
+    || printf 'epoch %s' "$1"
+}
+
 # day_finality answers the only question the publisher's own completeness
 # test ("is this day in the past?") cannot: is the cached copy of <day> the
 # *whole* day?
@@ -431,21 +464,31 @@ day_end_epoch() {
 # daily), so a confirmation at or after the end of the day means the cache is
 # the finished day.
 #
+# A sidecar written by a collector that predates that field has only two
+# fields and can never be confirmed again once the server has dropped the day
+# (14 days on the server against 90 in the relay's cache), so those days are
+# judged from the cache file itself instead — see legacy_sidecar_finality.
+#
 # Prints nothing and returns 0 for a finished day; prints the reason and
 # returns 1 otherwise. Every reason is a "not yet" or a "cannot tell", never
 # a failure of the run: the day is skipped and a later run publishes it once
 # the collector has confirmed it.
 day_finality() {
-  local day="$1" meta verified end stamp
+  local day="$1" meta verified end stamp fields
   meta="$(raw_file "$day").meta"
   if [ ! -r "$meta" ]; then
     printf 'no readable cache sidecar (%s)' "$meta"
     return 1
   fi
+  fields="$(awk -F'\t' 'NR==1{print NF; exit}' <"$meta" 2>/dev/null || true)"
+  if [ "$fields" = "2" ]; then
+    legacy_sidecar_finality "$day" "$meta"
+    return $?
+  fi
   verified="$(cut -f3 <"$meta" 2>/dev/null || true)"
   case "$verified" in
     ''|*[!0-9]*)
-      printf 'cache sidecar %s records no verification time (written by an older collector)' "$meta"
+      printf 'cache sidecar %s records no usable verification time' "$meta"
       return 1 ;;
   esac
   if ! end="$(day_end_epoch "$day")" || [ -z "$end" ]; then
@@ -458,12 +501,92 @@ day_finality() {
       return 1 ;;
   esac
   if [ "$verified" -lt "$end" ]; then
-    stamp="$(date -u -d "@$verified" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null \
-             || date -u -r "$verified" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null \
-             || printf 'epoch %s' "$verified")"
+    stamp="$(epoch_stamp "$verified")"
     printf 'the cache was last confirmed against the server at %s, before %s ended' "$stamp" "$day"
     return 1
   fi
+  return 0
+}
+
+# legacy_sidecar_finality answers day_finality for a sidecar written by a
+# collector that recorded no verification time: two tab-separated fields, the
+# size and the mtime the server reported at the moment of the pull.
+#
+# Such a day cannot be confirmed by the collector any more once the server
+# has aged it out of its own retention, and the relay's cache keeps it for
+# weeks longer — so without this, every day cached before the field existed
+# could never be published as complete, would age out of the cache
+# unpublished, and COVERAGE.md would give a reason for the gap that is not
+# true. The evidence is the cache file's own ctime.
+#
+# ctime is the moment the file's inode last changed, and the collector's pull
+# is what changes it: it gzips into a temporary file, pins that file's mtime
+# with touch -d (mtime is set, ctime is not), and renames it into place — all
+# three at pull time. Nothing after the pull touches the cache file (the
+# "cached, skip" path rewrites the sidecar, not the .gz), so ctime is the
+# time of the pull that produced exactly these bytes, and content cannot
+# change without moving it. A pull at or after the end of the day therefore
+# proves what a verified_at at or after the end of the day proves: the bytes
+# were taken after the daemon had finished writing that day's log.
+#
+# What ctime does *not* prove, and what this deliberately does not claim: it
+# is not a record the collector made, and any later change to the inode
+# (a chmod, a rename, a restore from a backup with cp -p, which keeps mtime
+# but sets ctime to the restore time) moves it forward. The sidecar is
+# therefore required to describe this cache file — its recorded remote mtime
+# must equal the .gz's pinned mtime — and a cache file with no sidecar at all
+# (the collector died between the rename and the sidecar write) is still
+# refused: there is nothing to tie the bytes to a pull.
+#
+# Prints nothing and returns 0 when the cache file itself shows a pull at or
+# after the end of the day (and logs that it did, so the decision is in
+# publish.log); prints the reason and returns 1 otherwise.
+legacy_sidecar_finality() {
+  local day="$1" meta="$2" cache size mtime f_mtime f_ctime end stamp
+  cache="$(raw_file "$day")"
+  size="$(head -n 1 <"$meta" 2>/dev/null | cut -f1 || true)"
+  mtime="$(head -n 1 <"$meta" 2>/dev/null | cut -f2 || true)"
+  case "$size" in
+    ''|*[!0-9]*)
+      printf 'cache sidecar %s records no verification time and no usable remote size' "$meta"
+      return 1 ;;
+  esac
+  case "$mtime" in
+    ''|*[!0-9]*)
+      printf 'cache sidecar %s records no verification time and no usable remote mtime' "$meta"
+      return 1 ;;
+  esac
+  if [ ! -r "$cache" ]; then
+    printf 'cache sidecar %s records no verification time, and the cache file %s is not readable' "$meta" "$cache"
+    return 1
+  fi
+  if ! f_mtime="$(file_epoch "$cache" m)"; then
+    printf 'cache sidecar %s records no verification time, and the mtime of the cache file %s cannot be read' "$meta" "$cache"
+    return 1
+  fi
+  if [ "$f_mtime" != "$mtime" ]; then
+    printf 'cache sidecar %s records no verification time and does not describe this cache file (sidecar mtime %s, file mtime %s)' "$meta" "$mtime" "$f_mtime"
+    return 1
+  fi
+  if ! f_ctime="$(file_epoch "$cache" c)"; then
+    printf 'cache sidecar %s records no verification time, and the ctime of the cache file %s cannot be read' "$meta" "$cache"
+    return 1
+  fi
+  if ! end="$(day_end_epoch "$day")" || [ -z "$end" ]; then
+    printf 'cannot compute the end of %s' "$day"
+    return 1
+  fi
+  case "$end" in
+    ''|*[!0-9]*)
+      printf 'cannot compute the end of %s' "$day"
+      return 1 ;;
+  esac
+  stamp="$(epoch_stamp "$f_ctime")"
+  if [ "$f_ctime" -lt "$end" ]; then
+    printf 'cache sidecar %s records no verification time, and the cache file was last changed at %s, before %s ended' "$meta" "$stamp" "$day"
+    return 1
+  fi
+  log "info" "$day: sidecar $meta was written by an older collector; the cache file was last changed at $stamp, after the day ended, so it is treated as the finished day"
   return 0
 }
 
@@ -741,9 +864,16 @@ maybe_push() {
 # write_coverage regenerates data/<vendor>/COVERAGE.md: the days published and
 # the days between the first one and yesterday that are not. The manifest
 # schema is closed, so a missing-day list cannot live there.
+#
+# Every missing day carries the reason, as far as this relay can tell it, and
+# the reasons are not interchangeable: a day whose raw log is gone can never
+# be published, while a day that is still cached and only unconfirmed is
+# published by a later run (or by --allow-unfinal, labelled partial). This
+# file is public, so the reasons name no path and quote no sidecar text —
+# publish.log on the relay has those.
 write_coverage() {
   local out="$WORK_DIR/data/$VENDOR/COVERAGE.md"
-  local days first last day
+  local days first last day why
   days="$(published_days)"
   first="$(printf '%s\n' "$days" | head -1)"
   [ -n "$first" ] || return 0
@@ -751,9 +881,22 @@ write_coverage() {
   {
     echo "# $VENDOR coverage"
     echo
-    echo "Generated by xdpstats-publish.sh. A day listed as missing has no"
-    echo "published file: either the raw log aged out of the relay's 90-day"
-    echo "cache before publishing was enabled, or the collector never pulled it."
+    echo "Generated by xdpstats-publish.sh. A day listed under \"Missing days\""
+    echo "has no published file. Each one says why, as far as the relay can"
+    echo "tell:"
+    echo
+    echo "- **not in the relay's raw cache** — the raw log aged out of the"
+    echo "  relay's 90-day cache before publishing was enabled, or the"
+    echo "  collector never pulled it. Nothing can be published for it now."
+    echo "- **cached, not confirmed as the whole day** — the relay still has"
+    echo "  the day's raw log, but nothing confirms that the cached copy is"
+    echo "  the whole day and not a copy taken before the day ended. A later"
+    echo "  run publishes it once the collector confirms it;"
+    echo "  \`xdpstats-publish.sh --allow-unfinal\` publishes it at once,"
+    echo "  labelled partial."
+    echo "- **cached and confirmed, not published** — the relay has the whole"
+    echo "  day, but a run refused it or failed before publishing it (see"
+    echo "  the publisher's log on the relay). A later run publishes it."
     echo
     echo "## Published days"
     echo
@@ -764,7 +907,15 @@ write_coverage() {
     day="$first"
     while [[ ! "$day" > "$last" ]]; do
       if ! printf '%s\n' "$days" | grep -qx "$day"; then
-        echo "- $day"
+        why="not in the relay's raw cache"
+        if [ -r "$(raw_file "$day")" ]; then
+          if day_finality "$day" >/dev/null 2>&1; then
+            why="cached and confirmed, not published"
+          else
+            why="cached, not confirmed as the whole day"
+          fi
+        fi
+        echo "- $day — $why"
       fi
       next="$(date_shift "$day" +1)"
       # A date helper that stops advancing would spin here forever.

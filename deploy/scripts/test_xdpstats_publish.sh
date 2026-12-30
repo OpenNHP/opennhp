@@ -17,11 +17,20 @@
 #     --staged-day gate and any publication (it must not be silently dropped);
 #   * --backfill covers every completed day in the cache;
 #   * a day whose cached copy was never confirmed against the server after
-#     the day ended (the 00:20 pull did not land, an older sidecar, no
-#     sidecar) is not published at all — not by a daily run, not by
-#     --re-export — unless --allow-unfinal is passed, which publishes it
-#     labelled partial; and a re-export of the published file, which makes
-#     no claim about the raw cache, is not held to that gate;
+#     the day ended (the 00:20 pull did not land, no sidecar, a two-field
+#     sidecar whose cache file does not show a pull after the day ended) is
+#     not published at all — not by a daily run, not by --re-export —
+#     unless --allow-unfinal is passed, which publishes it labelled partial;
+#     and a re-export of the published file, which makes no claim about the
+#     raw cache, is not held to that gate;
+#   * a day whose sidecar was written by a collector that recorded no
+#     verification time (two fields) is published as complete when the
+#     cache file's own ctime — the moment of the pull that produced it — is
+#     at or after the end of the day, so the days cached before that field
+#     existed are not lost;
+#   * COVERAGE.md gives the true reason for every missing day: absent from
+#     the relay's cache, cached but not confirmed as the whole day, or
+#     cached and confirmed but refused;
 #   * a PASS event never reaches a published file;
 #   * every published line is one JSON object (the .jsonl.gz name promises
 #     JSON Lines, and the exporter's own second pass refuses anything else);
@@ -48,6 +57,17 @@ fail() { printf 'FAIL %s\n' "$1" >&2; exit 1; }
 # (GNU date first, BSD date second, like the script's own date_shift).
 epoch_of() {
   date -u -d "$1" +%s 2>/dev/null || date -u -j -f "%Y-%m-%d %H:%M:%S" "$1" +%s
+}
+
+# pin_mtime <epoch> <file> sets the file's mtime to <epoch> the way the
+# collector pins a cache file's mtime to the remote log's mtime. touch -d
+# @<epoch> is GNU; BSD touch takes -t with a UTC timestamp, hence TZ=UTC.
+pin_mtime() {
+  local epoch="$1" f="$2" stamp
+  if touch -d "@$epoch" "$f" 2>/dev/null; then return 0; fi
+  stamp="$(date -u -r "$epoch" +%Y%m%d%H%M.%S 2>/dev/null \
+           || date -u -d "@$epoch" +%Y%m%d%H%M.%S)"
+  TZ=UTC touch -t "$stamp" "$f"
 }
 
 date_shift() {
@@ -434,66 +454,143 @@ echo "== a day whose cache was never confirmed after the day ended is not publis
 D6="$(date_shift "$TODAY" -7)"
 D7="$(date_shift "$TODAY" -6)"
 D8="$(date_shift "$TODAY" -8)"
-write_day "$D6"
-write_day "$D7"
-write_day "$D8"
+D9="$(date_shift "$TODAY" -9)"
+D10="$(date_shift "$TODAY" -10)"
+for d in "$D6" "$D7" "$D8" "$D9" "$D10"; do write_day "$d"; done
 stamp_meta "$D6" "$(epoch_of "$D6 23:20:00")"
-# D7's sidecar was written by an older collector: no verification time.
+# D7's sidecar was written by a collector that recorded no verification
+# time: two fields, the size and mtime the server reported at the pull. The
+# server has long since dropped the day, so no later collector run can
+# confirm it — but the cache file itself still says when it was pulled (its
+# ctime), and that pull happened after D7 ended. The day is the finished day
+# and must be published as such; otherwise every day cached before the
+# verification field existed could never be published as complete and would
+# age out of the relay's 90-day cache unpublished.
 printf '1000\t2000\n' >"$RAW/nhp_server_xdp-$D7.log.gz.meta"
+pin_mtime 2000 "$RAW/nhp_server_xdp-$D7.log.gz"
 # D8 has no sidecar at all (the collector died between the rename and the
-# sidecar write).
+# sidecar write): nothing ties the bytes to a pull.
 rm -f "$RAW/nhp_server_xdp-$D8.log.gz.meta"
+# D9's two-field sidecar does not describe the cache file beside it: the
+# mtime it recorded for the remote log is not the mtime pinned on the .gz.
+printf '1000\t2000\n' >"$RAW/nhp_server_xdp-$D9.log.gz.meta"
+# D10's two-field sidecar does, but the pull behind it happened at 23:20,
+# before the day ended. ctime cannot be set from the shell, so a stat shim
+# on PATH reports it; every other stat call goes to the real stat.
+printf '1000\t2000\n' >"$RAW/nhp_server_xdp-$D10.log.gz.meta"
+pin_mtime 2000 "$RAW/nhp_server_xdp-$D10.log.gz"
+mkdir -p "$T/statbin"
+REAL_STAT="$(command -v stat)"
+D10_CTIME="$(epoch_of "$D10 23:20:00")"
+cat >"$T/statbin/stat" <<SHIM
+#!/bin/bash
+# Test shim: the ctime of $D10's cache file is the moment of a 23:20 pull.
+for a in "\$@"; do
+  case "\$a" in
+    *nhp_server_xdp-$D10.log.gz)
+      case "\$*" in
+        *%Z*|*%c*) printf '%s\n' "$D10_CTIME"; exit 0 ;;
+      esac
+      ;;
+  esac
+done
+exec "$REAL_STAT" "\$@"
+SHIM
+chmod +x "$T/statbin/stat"
+run_publish_shimmed() { PATH="$T/statbin:$PATH" run_publish "$@"; }
+
 BEFORE="$(commits)"
-run_publish
-[ "$(commits)" = "$BEFORE" ] || fail "an unfinished day was published ($BEFORE -> $(commits))"
-for d in "$D6" "$D7" "$D8"; do
-  if published | grep -q "$d"; then
+run_publish_shimmed
+for d in "$D6" "$D8" "$D9" "$D10"; do
+  if published | grep -q "/$d.jsonl.gz"; then
     fail "$d was published although its cache was never confirmed after the day ended"
   fi
+  grep -q "skipping $d" "$T/publish.log" || fail "the log does not say why $d was skipped"
 done
 [ ! -f "$T/publish.failed" ] || fail "an unfinished day was recorded as a failure; it is a 'not yet', not a refusal"
-grep -q "skipping $D6" "$T/publish.log" || fail "the log does not say why $D6 was skipped"
-grep -q "skipping $D7" "$T/publish.log" || fail "the log does not say why $D7 was skipped"
-pass "a truncated day is skipped, with the reason logged and no failure marker"
+published | grep -q "data/opennhp/${D7:0:4}/${D7:5:2}/$D7.jsonl.gz" \
+  || fail "$D7 was not published although its two-field sidecar describes a cache file pulled after the day ended"
+manifest_of "$D7" | grep -q '"coverage": "complete"' || fail "$D7 was not published as complete coverage"
+grep -q "$D7: sidecar .* written by an older collector" "$T/publish.log" \
+  || fail "the log does not record how $D7 was judged to be the finished day"
+pass "a truncated day is skipped, with the reason logged and no failure marker; a two-field sidecar whose cache file was pulled after the day ended is published as complete"
+
+echo "== COVERAGE.md gives the true reason for every missing day =="
+# The published COVERAGE.md used to give one reason for every gap: that the
+# raw log had aged out of the relay's cache or was never pulled. That is
+# false for a day the relay still has and merely cannot confirm, and the
+# dataset stated it. Each reason is now given per day, and the three are not
+# interchangeable.
+DA="$(date_shift "$TODAY" -14)"
+DB="$(date_shift "$TODAY" -13)"
+DC="$(date_shift "$TODAY" -12)"
+DD="$(date_shift "$TODAY" -11)"
+# DA widens the range COVERAGE.md covers: it starts at the first published
+# day. DB is never put in the relay's cache at all.
+write_day "$DA"
+run_publish_shimmed --re-export "$DA"
+# DC is in the cache and confirmed, but the exporter refuses it.
+write_day "$DC" "00:00:09 server.opennhp.org [NHP-DROP] REASON=TCP_OTHER SRC=192.0.2.56 PAYLOAD=secret"
+# DD is in the cache, but its sidecar confirms it before the day ended.
+write_day "$DD"
+stamp_meta "$DD" "$(epoch_of "$DD 23:20:00")"
+if run_publish_shimmed; then
+  fail "the run should have exited non-zero on the refused $DC"
+fi
+COV="$(git --git-dir="$T/remote.git" show "main:data/opennhp/COVERAGE.md")"
+printf '%s' "$COV" | grep -q "^- $DB — not in the relay's raw cache$" \
+  || fail "COVERAGE.md does not report $DB as absent from the relay's cache"
+printf '%s' "$COV" | grep -q "^- $DC — cached and confirmed, not published$" \
+  || fail "COVERAGE.md does not report $DC as cached and confirmed"
+printf '%s' "$COV" | grep -q "^- $DD — cached, not confirmed as the whole day$" \
+  || fail "COVERAGE.md does not report $DD as cached but unconfirmed"
+if printf '%s' "$COV" | grep -q "^- $D7 — "; then
+  fail "COVERAGE.md lists the published $D7 as missing"
+fi
+if printf '%s' "$COV" | grep -qE "^/home/|xdpstats/raw"; then
+  fail "COVERAGE.md leaks a relay path"
+fi
+# Repair DC so the rest of the test runs against a clean cache.
+write_day "$DC"
+rm -f "$T/publish.failed"
+pass "every missing day in COVERAGE.md carries its own true reason"
 
 echo "== re-export refuses the same raw cache =="
-if run_publish --re-export "$D6"; then
+if run_publish_shimmed --re-export "$D6"; then
   fail "--re-export published a day from a cache that is not known to be final"
 fi
 grep -q "$D6" "$T/publish.failed" || fail "the re-export refusal was not recorded in the failure marker"
-if published | grep -q "$D6"; then
+if published | grep -q "/$D6.jsonl.gz"; then
   fail "$D6 was published by a refused re-export"
 fi
 pass "an explicit re-export is held to the same gate"
 
 echo "== --allow-unfinal publishes it, labelled partial =="
-run_publish --allow-unfinal
-for d in "$D6" "$D7" "$D8"; do
+run_publish_shimmed --allow-unfinal
+for d in "$D6" "$D8" "$D9" "$D10" "$DD"; do
   published | grep -q "data/opennhp/${d:0:4}/${d:5:2}/$d.jsonl.gz" || fail "--allow-unfinal did not publish $d"
   manifest_of "$d" | grep -q '"coverage": "partial"' || fail "$d was published as complete coverage"
   manifest_of "$d" | grep -q '"partial"' || fail "$d's manifest carries no partial flag"
 done
 BEFORE="$(commits)"
-run_publish
+run_publish_shimmed
 [ "$(commits)" = "$BEFORE" ] || fail "an ordinary run republished a day that --allow-unfinal already published"
 pass "--allow-unfinal publishes the day as partial, and an ordinary run leaves it alone"
 
 echo "== confirming the cache after the day ended publishes the day as complete =="
 # The next collector run finds the remote unchanged and stamps the sidecar;
 # from then on the day is the finished day and is published normally.
-stamp_meta "$D6" "$(date -u +%s)"
-stamp_meta "$D7" "$(date -u +%s)"
-stamp_meta "$D8" "$(date -u +%s)"
+for d in "$D6" "$D8" "$D9" "$D10" "$DD"; do stamp_meta "$d" "$(date -u +%s)"; done
 run_publish
-# D6, D7 and D8 were published by --allow-unfinal with the very bytes the
-# cache still holds, so there is nothing to add to the data — but the label
-# was "partial" only because the cache was not known to be final, and it now
-# is. Identical bytes must not pin a stale label: the run upgrades it.
-for d in "$D6" "$D7" "$D8"; do
+# Those days were published by --allow-unfinal with the very bytes the cache
+# still holds, so there is nothing to add to the data — but the label was
+# "partial" only because the cache was not known to be final, and it now is.
+# Identical bytes must not pin a stale label: the run upgrades it.
+for d in "$D6" "$D8" "$D9" "$D10" "$DD"; do
   manifest_of "$d" | grep -q '"coverage": "complete"' || fail "$d's coverage label was not upgraded once its cache was confirmed"
 done
 BEFORE="$(commits)"
-for d in "$D6" "$D7" "$D8"; do
+for d in "$D6" "$D7" "$D8" "$D9" "$D10" "$DD"; do
   run_publish --re-export "$d"
 done
 [ "$(commits)" = "$BEFORE" ] || fail "re-exporting a confirmed, already-complete day added commits"

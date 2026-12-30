@@ -2636,10 +2636,26 @@ warning saying so; the deploy cannot retroactively gate it.
 /home/ec2-user/xdpstats/xdpstats-publish.sh --backfill
 ```
 
-Every completed day still in the raw cache, one commit per day, one push per
-month. Afterwards read `data/opennhp/COVERAGE.md` in the dataset: the missing
-days between the first published day and yesterday are the days that were
-already pruned before publishing was enabled.
+Every completed day still in the raw cache **whose cached copy is known to be
+the whole day** (see the next section), one commit per day, one push per
+month. Afterwards read `data/opennhp/COVERAGE.md` in the dataset: it lists
+the days between the first published day and yesterday that have no published
+file, each with the reason —
+
+- **not in the relay's raw cache** — the raw log aged out of the relay's
+  90-day cache before publishing was enabled, or the collector never pulled
+  it. Nothing can be published for it now.
+- **cached, not confirmed as the whole day** — the relay still has the day's
+  raw log, but nothing confirms the cached copy is the whole day: a copy
+  pulled at 23:20 looks exactly like one pulled after the day ended. Wait for
+  a collector run that confirms it, or publish it now with `--allow-unfinal`,
+  labelled `partial`.
+- **cached and confirmed, not published** — the relay has the whole day, but
+  a run refused it or failed before publishing it (`publish.log` on the relay
+  says why). A later run publishes it.
+
+A day in the second class is *not* lost: it is skipped, not refused, and the
+next run that can confirm it publishes it. A day in the first class is.
 
 ### A day that is not published yet: the cache is not known to be final
 
@@ -2666,10 +2682,36 @@ once) confirms it and the following publisher run publishes it.
 
 Consequences worth knowing:
 
-- A sidecar written by an older collector has no `verified_at`; every day the
-  server still lists is stamped by the first run of the new collector, so the
-  14-day window is fine after the next deploy. A cached day **older than the
-  server's retention** can never be confirmed again.
+- A sidecar written by an older collector has only two fields (the remote
+  size and mtime) and no `verified_at`. Every day the server still lists is
+  stamped by the first run of the new collector, so the 14-day window is fine
+  after the next deploy. A cached day **older than the server's retention**
+  can never be confirmed by a collector run again — the server keeps 14 days,
+  the relay's cache keeps 90 — so for those the publisher falls back to the
+  cache file's own **ctime**, the moment the inode last changed. The
+  collector's pull is what changes it (gzip into a temporary file, `touch -d`
+  to pin the mtime, rename into place — all at pull time) and nothing after
+  the pull touches the `.gz`, so ctime is the time of the pull that produced
+  exactly those bytes. A pull at or after `<day+1>T00:00:00Z` proves what a
+  `verified_at` at or after that instant proves, and `publish.log` records
+  every day judged this way. The fallback is deliberately narrow:
+
+  - the sidecar must exist and have exactly two numeric fields, and its
+    recorded remote mtime must equal the mtime pinned on the `.gz` (so it
+    describes *this* cache file). A cache file with no sidecar at all, or one
+    whose sidecar does not match it, is still skipped;
+  - a ctime before the end of the day is still skipped: that is the 23:20
+    copy, and it may be missing the day's last minutes.
+
+  What ctime cannot do is distinguish a pull from a later change to the
+  inode: a `chmod`, a rename or a restore from a backup with `cp -p` moves it
+  forward (the last one keeps the mtime and sets ctime to the restore time).
+  The relay's raw cache is only written by the collector, so this is a
+  property to know when repairing a cache by hand — restore a day's `.gz` and
+  its sidecar together, or leave the day for `--allow-unfinal`.
+- Days whose two-field sidecar cannot be confirmed either way are the
+  `cached, not confirmed as the whole day` rows of `COVERAGE.md`; they age
+  towards the 90-day prune like any unpublished day.
 - `--re-export <day>` from the raw cache is held to the same gate (the
   refusal is per day and names the reason). Re-exporting the *published*
   file, which the publisher falls back to once the raw cache has aged out,

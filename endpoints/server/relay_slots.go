@@ -14,7 +14,7 @@ import (
 // lock out all others behind the relay, so a full relay gives up a slot of the
 // client that holds the most instead.
 //
-// Everything in this file requires remoteConnectionMapMutex.
+// IMPORTANT: Everything in this file requires remoteConnectionMapMutex.
 
 // relaySlots lists the evictable connections of one relay by client, as
 // grouped by keyForIP. Each list is ordered from most to least recently used
@@ -76,21 +76,22 @@ func (s *UdpServer) untrackRelaySlot(conn *UdpConn) {
 func (s *UdpServer) evictRelaySlot(relay, client string) bool {
 	slots := s.relaySlotsByAddr[relay]
 	var victim *UdpConn
-	most := 0
+	highestCount := 0
 	if own := slots[client]; own != nil {
-		victim, most = own.Back().Value.(*UdpConn), own.Len()
+		victim, highestCount = own.Back().Value.(*UdpConn), own.Len()
 	}
-	ownMost := most
+	ownHighestCount := highestCount
 	for _, conns := range slots {
 		n := conns.Len()
-		if n < most || n == ownMost {
+		if n < highestCount || n == ownHighestCount {
 			continue
 		}
-		oldest := conns.Back().Value.(*UdpConn)
-		if n > most || lastRecv(oldest) < lastRecv(victim) {
-			victim, most = oldest, n
+		oldestConn := conns.Back().Value.(*UdpConn)
+		if n > highestCount || lastConnRecv(oldestConn) < lastConnRecv(victim) {
+			victim, highestCount = oldestConn, n
 		}
 	}
+	// no candidate to evict
 	if victim == nil {
 		return false
 	}
@@ -101,11 +102,11 @@ func (s *UdpServer) evictRelaySlot(relay, client string) bool {
 	close(victim.evicted)
 	if count := s.relayEvictions.Add(1); count == 1 || count%1000 == 0 {
 		log.Warning("relay %s is at its limit of %d connections; closed one of the %d held by client %s (total evictions: %d)",
-			relay, MaxConnectionsPerRelay, most, keyForAddr(victim.ConnData.RealRemoteAddr), count)
+			relay, MaxConnectionsPerRelay, highestCount, keyForAddr(victim.ConnData.RealRemoteAddr), count)
 	}
 	return true
 }
 
-func lastRecv(conn *UdpConn) int64 {
+func lastConnRecv(conn *UdpConn) int64 {
 	return atomic.LoadInt64(&conn.ConnData.LastLocalRecvTime)
 }

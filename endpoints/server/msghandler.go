@@ -1290,7 +1290,10 @@ func (s *UdpServer) HandleRelayForward(ppd *core.PacketParserData) error {
 	//   1. Detect a live or stale conn at connKey.
 	//   2. If stale, mark it replaced and delete it (slot transfers).
 	//   3. If absent, check the per-relay + global caps and insert a
-	//      fresh conn with an inc'd counter.
+	//      fresh conn with an inc'd counter. If relay connection exceeds
+	//      the per-relay cap, evict a most stale conn and transfer its slot
+	//      to current new connection, or connection will be dropped when 
+	//      eviction fails.
 	//
 	// Previously each of these was its own short critical section, which
 	// let CR-defer slip in between stale-detect and counter-dec, causing

@@ -1300,7 +1300,7 @@ func (s *UdpServer) connectionRoutine(conn *UdpConn) {
 			return
 
 		case <-conn.evicted:
-			log.Debug("Connection routine: relay slot of %s given to another connection", conn.mapKey)
+			log.Debug("Connection routine: relay slot of %s yielded to another connection", conn.mapKey)
 			return
 
 		case _, ok := <-conn.ConnData.SetTimeoutSignal:

@@ -4831,9 +4831,17 @@ jobs:
           SSH_OPTS="-i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o BatchMode=yes"
           TARGET="${{ env.DEPLOY_USER }}@$RELAY_IP"
           REMOTE_DIR="/home/${{ env.DEPLOY_USER }}/xdpstats"
-          ssh $SSH_OPTS $TARGET "sudo systemctl disable --now xdpstats-publish.timer || true; \
+          # Disabling the timer is not enough on a relay that was publishing
+          # before its key was removed from opennhp/demo: the switch would stay
+          # 1 with only a disabled timer in front of it, and a manual
+          # `systemctl start xdpstats-publish.service` would publish again with
+          # the key that is still on the relay. The keyed disable path (in the
+          # install step) writes the switch to 0, and so does this one: the
+          # switch is only ever on where the timer is enabled.
+          ssh $SSH_OPTS $TARGET "printf 'XDPSTATS_DATASET_PUBLISH=0\n' | sudo tee /etc/nhp-xdpstats-dataset >/dev/null; \
+                                 sudo systemctl disable --now xdpstats-publish.timer || true; \
                                  rm -f $REMOTE_DIR/publisher.reviewed"
-          echo "dataset publishing is off: the timer is disabled (the publisher was never installed from this repo's secrets)."
+          echo "dataset publishing is off: the switch is 0 and the timer is disabled (the publisher was never installed from this repo's secrets)."
 
       - name: Install the GeoLite2-City database from S3
         id: geoip_install

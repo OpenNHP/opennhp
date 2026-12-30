@@ -1042,7 +1042,16 @@ with the full day committed on top of it by a later run.
   server's file: after a pull, and after a past day is found unchanged
   (`write_meta` in `xdpstats-collect.sh`). The cache file's own mtime cannot
   carry this: it is pinned to the remote log's last write, which is always
-  inside the day.
+  inside the day. **A pull's stamp is taken before that source's `list` call,
+  not when the transfer finishes**: it answers "what is the earliest moment
+  these bytes could have been read", so a pull of today's log that starts at
+  23:59:3x and is written at 00:00:0x is stamped with the day it started in
+  and cannot pass the finished-day gate. Stamping at completion was the bug —
+  the next hourly run usually repairs it (the remote is larger, so it
+  re-pulls), but when that run does not land the 01:10 publisher run commits a
+  truncated day as `complete`, permanently. The "cached, skip" path stamps the
+  moment of the confirmation and only ever applies to a day already in the
+  past.
 - `day_finality` (`xdpstats-publish.sh`) publishes a day from the raw cache
   only when `verified_at` is at or after `<day+1>T00:00:00Z`; a past day's log
   cannot grow any more, so that confirmation means the cache is the finished

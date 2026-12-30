@@ -2673,7 +2673,11 @@ So the publisher reads the third field of the collector's sidecar
 (`~/xdpstats/raw/server/nhp_server_xdp-<day>.log.gz.meta`:
 `<remote size> <remote mtime> <verified_at>`), the UTC epoch second at which
 the cache was last confirmed to equal the server's file — by a pull, or by a
-later run finding the remote's `(size, mtime)` unchanged. A past day's log
+later run finding the remote's `(size, mtime)` unchanged. A pull's stamp is
+the moment that source's `list` call started, **not** the moment the transfer
+finished: a pull of today's log that starts at 23:59:3x and completes at
+00:00:0x must not be stamped with the next day, or a truncated day passes the
+gate when the 00:20 run does not land. A past day's log
 cannot grow any more, so a `verified_at` at or after `<day+1>T00:00:00Z` means
 the cache is the finished day. A day without one is **skipped, not refused**:
 `publish.log` says why, nothing is written to `publish.failed`, the run exits

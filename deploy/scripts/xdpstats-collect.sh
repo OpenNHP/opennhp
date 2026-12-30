@@ -33,7 +33,9 @@
 #      the last line, gzips, and writes the cache atomically. Every day the
 #      remote still lists has its sidecar (.log.gz.meta) stamped with the
 #      time at which the cache was last confirmed to equal the remote file —
-#      after a pull, and also after a past day is found unchanged — because
+#      after a pull (stamped with the time the pull's `list` call started, so
+#      the stamp can never be later than the bytes), and also after a past day
+#      is found unchanged — because
 #      xdpstats-publish.sh publishes a day only once that stamp is at or
 #      after the end of the day (see write_meta).
 #   4. Runs `xdplog-report site` to rebuild the static site from the cache,
@@ -122,7 +124,9 @@ for arg in "$@"; do
     -v) VERBOSE=1 ;;
     -f|--force) FORCE=1 ;;
     -h|--help)
-      sed -n '2,46p' "$0" | sed 's/^# \{0,1\}//'
+      # The whole header, up to the last comment line before `set -euo
+      # pipefail` — the line count moves whenever the header does.
+      sed -n '2,/^set -euo pipefail$/{/^set -euo pipefail$/d;s/^# \{0,1\}//;p;}' "$0"
       exit 0
       ;;
     *) echo "xdpstats-collect: unknown argument: $arg" >&2; exit 64 ;;
@@ -152,6 +156,14 @@ vlog() { [ "$VERBOSE" -eq 1 ] && log "debug" "$*"; log "info" "$*"; }
 # remote file — either by pulling it (write_meta after the rename) or by
 # seeing the remote's (size, mtime) still match it on a later run (the
 # "cached, skip" path).
+#
+# A pull's stamp is taken BEFORE the source's `list` call, not when the pull
+# finishes: it answers "what is the earliest moment these bytes could have
+# been read", so a transfer that starts at 23:59:3x and completes at 00:00:0x
+# is stamped with the day it started in and is not mistaken for a copy taken
+# after the day ended. The "cached, skip" path stamps the moment of the
+# confirmation, which only ever happens for a day that is already in the
+# past.
 #
 # verified_at is what lets xdpstats-publish.sh tell a finished day from a
 # truncated one. The .gz's own mtime cannot: it is deliberately pinned to the
@@ -263,6 +275,17 @@ while read -r name user host log_dir || [ -n "$name" ]; do
   # 14-day retention window yields exactly one day's page and no error
   # anywhere. The outer `while read ... done <"$SOURCES_CONF"` has the same
   # hazard, which is why the redirect appears on both.
+  # The verification time every pull in this source's loop is recorded with.
+  # It is taken BEFORE `list` — i.e. before any byte of this source's files
+  # could have been captured — and never after the transfer: a stamp taken
+  # when a pull *finishes* can fall on the next day although the bytes were
+  # read before the day ended (a pull of today's log that starts at 23:59:3x
+  # and is written at 00:00:0x), and the publisher would then accept a
+  # truncated day as complete. An early stamp can only ever be more
+  # conservative than the truth: it understates how fresh the cache is, so a
+  # day is republished a tick later, never mislabelled.
+  source_verified_at="$(date -u +%s)"
+
   list_out=$(ssh "${SSH_OPTS[@]}" "$user@$host" list </dev/null 2>>"$LOG_FILE") || {
     log "error" "$name: ssh list failed (see $LOG_FILE)"
     any_failed=1
@@ -388,7 +411,16 @@ while read -r name user host log_dir || [ -n "$name" ]; do
     # BEFORE considering the pull complete. If the process dies between the
     # rename and here, the next run sees a cache with no sidecar and
     # re-pulls, which is right.
-    if ! write_meta "$meta" "$size" "$mtime" "$(date -u +%s)"; then
+    #
+    # The verification time is $source_verified_at, captured before this
+    # source's `list` call and therefore before this `get` started — NOT
+    # $(date -u +%s) here. The stamp answers "when is the earliest moment
+    # these bytes could have been read from the server", and a pull that
+    # begins at 23:59:3x and finishes at 00:00:0x must not be stamped with
+    # the next day: those bytes may be missing the day's last seconds, and a
+    # stamp at or after the end of the day is exactly what the publisher
+    # reads as "the cache is the finished day".
+    if ! write_meta "$meta" "$size" "$mtime" "$source_verified_at"; then
       log "error" "$name/$date: could not write the cache meta $meta"
       rm -f "$tmp"
       any_failed=1

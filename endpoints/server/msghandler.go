@@ -1290,7 +1290,7 @@ func (s *UdpServer) HandleRelayForward(ppd *core.PacketParserData) error {
 	//   3. If absent, check the per-relay + global caps and insert a
 	//      fresh conn with an inc'd counter. If relay connection exceeds
 	//      the per-relay cap, evict a most stale conn and transfer its slot
-	//      to current new connection, or connection will be dropped when 
+	//      to current new connection, or connection will be dropped when
 	//      eviction fails.
 	//
 	// Previously each of these was its own short critical section, which

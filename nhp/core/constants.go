@@ -48,6 +48,11 @@ const (
 	// unchanged by #1464.
 	DefaultRecvStalenessFloorSeconds = 600
 
+	// AgentRecvFutureSkewSeconds is how far ahead of the server's clock an
+	// agent packet may be dated. It matches the staleness floor, so an agent's
+	// clock may be off by the same amount either way.
+	AgentRecvFutureSkewSeconds = DefaultRecvStalenessFloorSeconds
+
 	// AOPRecvStalenessFloorSeconds is the tighter floor for NHP_AOP
 	// (server→AC). recvStalenessFloor documents WHY AOP gets one (the
 	// cross-restart replay window); this constant is the canonical home

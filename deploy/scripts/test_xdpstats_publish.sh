@@ -22,7 +22,9 @@
 #     not published at all — not by a daily run, not by --re-export —
 #     unless --allow-unfinal is passed, which publishes it labelled partial;
 #     and a re-export of the published file, which makes no claim about the
-#     raw cache, is not held to that gate;
+#     raw cache, is not held to that gate — it inherits HEAD's coverage
+#     label, so a published partial day stays partial and adds no commit
+#     once its raw cache has aged out;
 #   * a day whose sidecar was written by a collector that recorded no
 #     verification time (two fields) is published as complete when the
 #     cache file's own ctime — the moment of the pull that produced it — is
@@ -603,6 +605,27 @@ rm -f "$RAW/nhp_server_xdp-$D6.log.gz" "$RAW/nhp_server_xdp-$D6.log.gz.meta"
 run_publish --re-export "$D6"
 manifest_of "$D6" | grep -q '"coverage": "complete"' || fail "re-exporting the published file downgraded the coverage label"
 pass "a re-export from the published file keeps its coverage label"
+
+echo "== re-exporting a published partial day after its raw cache aged out keeps partial =="
+# A day published by --allow-unfinal only because its cache was never
+# confirmed, with no restart or budget marker in its records. Once the raw
+# cache ages out, a re-export must inherit HEAD's partial label: re-deriving
+# coverage from the text would promote the truncated day to complete.
+DE="$(date_shift "$TODAY" -15)"
+write_day "$DE"
+stamp_meta "$DE" "$(epoch_of "$DE 23:20:00")"
+run_publish --re-export "$DE" --allow-unfinal
+manifest_of "$DE" | grep -q '"coverage": "partial"' || fail "$DE was not published as partial by --allow-unfinal"
+manifest_of "$DE" | grep -q '"partial"' || fail "$DE's manifest carries no partial flag"
+rm -f "$RAW/nhp_server_xdp-$DE.log.gz" "$RAW/nhp_server_xdp-$DE.log.gz.meta"
+BEFORE="$(commits)"
+run_publish --re-export "$DE"
+manifest_of "$DE" | grep -q '"coverage": "partial"' \
+  || fail "re-exporting the published partial $DE promoted it to complete"
+[ "$(commits)" = "$BEFORE" ] || fail "re-exporting the published partial $DE added a commit"
+grep -q "$DE is already published with identical content; skipping" "$T/publish.log" \
+  || fail "the log does not say why $DE was skipped"
+pass "a partial day re-exported from the published file keeps partial and adds no commit"
 
 echo
 echo "all xdpstats-publish tests passed"

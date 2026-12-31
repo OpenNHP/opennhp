@@ -730,6 +730,12 @@ publish_day() {
   # every day, and a list that became unreadable between two days must not
   # let the second day out without -removals.
   require_removals_usable
+  # Read the HEAD state before the export, so the same value decides both
+  # the -incomplete flag below and the skip comparison after it.
+  local head_sha="" head_cov=""
+  if head_sha="$(head_file_sha "$day")"; then
+    head_cov="$(head_manifest_coverage "$day" || true)"
+  fi
   args=(-in "$input" -day "$day" -out "$stage" -own "$DENY_FILE"
         -id "$COMPONENT" -component "$COMPONENT" -vendor "$VENDOR" -since "$SINCE")
   # A raw-cache day that reached this point without being known to be the
@@ -737,12 +743,22 @@ publish_day() {
   # (which publishes nothing); in both cases the exporter is told, so the
   # manifest says partial rather than complete. The exporter cannot see a
   # missing tail on its own: a log that stops mid-day looks like a quiet
-  # last hour. A re-export of the already-published file is not judged
-  # here — it re-sanitizes what the dataset already holds and makes no
-  # claim about the raw cache.
-  if [ "$input" = "$(raw_file "$day")" ] && ! unfinal_why="$(day_finality "$day")"; then
+  # last hour.
+  #
+  # A re-export from the already-published file (the raw cache aged out)
+  # cannot be judged by day_finality either, and its records cannot show a
+  # missing tail: re-deriving coverage from the text would promote an
+  # --allow-unfinal partial day to complete with identical bytes. It
+  # inherits HEAD's label instead: only a confirmed-final raw cache may
+  # upgrade a day to complete.
+  if [ "$input" = "$(raw_file "$day")" ]; then
+    if ! unfinal_why="$(day_finality "$day")"; then
+      args+=(-incomplete)
+      log "warn" "$day is not known to be the finished day ($unfinal_why); exporting it as partial coverage"
+    fi
+  elif [ "$head_cov" != "complete" ]; then
     args+=(-incomplete)
-    log "warn" "$day is not known to be the finished day ($unfinal_why); exporting it as partial coverage"
+    log "warn" "$day re-exported from the published file with HEAD coverage '${head_cov:-unknown}'; keeping partial coverage"
   fi
   if [ -e "$removals" ] || [ -L "$removals" ]; then
     args+=(-removals "$removals")
@@ -769,12 +785,16 @@ publish_day() {
     return 0
   fi
 
-  local staged="$stage/$day.jsonl.gz" sha head_sha staged_cov head_cov
+  local staged="$stage/$day.jsonl.gz" sha staged_cov
   sha="$(uncompressed_sha "$staged")"
   staged_cov="$(manifest_coverage "$stage/$day.manifest.json")"
-  head_cov=""
-  if head_sha="$(head_file_sha "$day")"; then
-    head_cov="$(head_manifest_coverage "$day" || true)"
+  # Invariant guard: a re-export from the published file must never promote
+  # a non-complete day to complete. The -incomplete branch above should make
+  # this unreachable; refusing here keeps a future broken argument path from
+  # silently committing the mislabel.
+  if [ "$input" != "$(raw_file "$day")" ] && [ "$head_cov" != "complete" ] && [ "$staged_cov" = "complete" ]; then
+    refuse_day "$day" "re-export of $day from the published file would promote coverage '${head_cov:-unknown}' to complete; only a confirmed raw cache may upgrade a day"
+    return 1
   fi
   # Identical bytes are not enough to skip: the coverage label has to match
   # too. A day published as partial by --allow-unfinal and confirmed
@@ -971,7 +991,8 @@ while IFS= read -r day; do
       # Re-exporting from the raw cache makes the same claim a daily run
       # makes — that this file is the whole day — so it passes the same
       # gate. (The fallback below makes no such claim: it re-sanitizes what
-      # is already published.)
+      # is already published, inheriting HEAD's coverage label and never
+      # upgrading a partial day to complete.)
       if [ "$ALLOW_UNFINAL" -eq 0 ] && ! unfinal_why="$(day_finality "$day")"; then
         refuse_day "$day" "raw cache for $day is not known to be the finished day ($unfinal_why); refusing to re-export it from the cache (run the collector, or pass --allow-unfinal to publish it as partial)"
         continue

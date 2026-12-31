@@ -49,9 +49,8 @@
  *
  * The three maps consulted are the ones whose key carries the peer's address:
  * `spp` and `src_port` (address + port) and `sdwhitelist` (the address pair a
- * knock writes when the resource's protocol is empty or "any" -- see
- * endpoints/ac/msghandler.go, which is the default resource shape, so leaving
- * it out meant this gate never fired for the most common knock).
+ * knock writes when the resource names neither a protocol nor a port -- see
+ * endpoints/ac/msghandler.go).
  *
  * The cost of including `sdwhitelist` is that an entry for a host the AC also
  * talks to as a client suppresses tracking for that host for as long as the

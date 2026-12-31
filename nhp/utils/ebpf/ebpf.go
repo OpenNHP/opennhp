@@ -572,9 +572,14 @@ func EbpfRuleAdd(mapType int, params EbpfRuleParams, TtlSec int) error {
 		if protoErr != nil {
 			return protoErr
 		}
-		err = AddEbpfRuleForSrcDstPortProto(params.SrcIP, params.DstIP, protocol, uint16(params.DstPort), TtlSec64)
+		// Refuse a port out of range. Cutting it to 16 bits would open another port.
+		dstPort, portErr := safeIntToUint16(params.DstPort)
+		if portErr != nil {
+			return portErr
+		}
+		err = AddEbpfRuleForSrcDstPortProto(params.SrcIP, params.DstIP, protocol, dstPort, TtlSec64)
 		if err != nil {
-			log.Error("failed add ebpf src: %s dst: %s, error: %v, protocol: %d, dstport: %d", params.SrcIP, params.DstIP, err, protocol, uint16(params.DstPort))
+			log.Error("failed add ebpf src: %s dst: %s, error: %v, protocol: %d, dstport: %d", params.SrcIP, params.DstIP, err, protocol, dstPort)
 			return err
 		}
 

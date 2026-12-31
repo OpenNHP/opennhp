@@ -4,6 +4,7 @@ package ebpf
 
 import (
 	"errors"
+	"net"
 	"testing"
 
 	"github.com/cilium/ebpf"
@@ -151,6 +152,38 @@ func TestEbpfRuleAddWritesNothingForARefusedPortRange(t *testing.T) {
 			} else if !errors.Is(err, ebpf.ErrKeyNotExist) {
 				t.Errorf("the port_list map did not answer for %s, protocol %d: %v", r.what, protocol, err)
 			}
+		}
+	}
+}
+
+// The AC writes these two rules for a resource with a port and no protocol. The
+// peer must reach that port over TCP and UDP, and no other port.
+func TestPortRulesOpenNoOtherPort(t *testing.T) {
+	pinDir := testPinDir(t)
+	xdpProg, _, _ := loadAcObjects(t, pinDir)
+	useAcPinDir(t, pinDir)
+
+	host, peer := net.IPv4(10, 0, 0, 1), net.IPv4(10, 0, 0, 2)
+	const port, otherPort = 443, 8443
+	for _, protocol := range []string{"tcp", "udp"} {
+		if err := EbpfRuleAdd(MapTypeWhitelist, EbpfRuleParams{
+			SrcIP: peer.String(), DstIP: host.String(), DstPort: port, Protocol: protocol,
+		}, 30); err != nil {
+			t.Fatalf("%s rule: %v", protocol, err)
+		}
+	}
+	for _, tt := range []struct {
+		name string
+		pkt  []byte
+		want uint32
+	}{
+		{"tcp to the port", tcpSynPacket(peer, host, 40000, port), xdpPass},
+		{"udp to the port", udpPacket(peer, host, 40000, port), xdpPass},
+		{"tcp to another port", tcpSynPacket(peer, host, 40001, otherPort), xdpDrop},
+		{"udp to another port", udpPacket(peer, host, 40001, otherPort), xdpDrop},
+	} {
+		if got := runProgram(t, xdpProg, tt.pkt); got != tt.want {
+			t.Errorf("%s: XDP verdict %d, want %d", tt.name, got, tt.want)
 		}
 	}
 }

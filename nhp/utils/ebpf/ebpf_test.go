@@ -521,3 +521,13 @@ func TestTheSwappedPortIsNotTheOneAdmitted(t *testing.T) {
 		t.Error("the src_port key for 443 is the key for 47873; the rule admits the wrong port")
 	}
 }
+
+// 65979 cut to 16 bits is 443.
+func TestEbpfRuleAddRejectsAPortOutOfRange(t *testing.T) {
+	for _, port := range []int{-1, 65536, 65979} {
+		err := EbpfRuleAdd(MapTypeWhitelist, EbpfRuleParams{SrcIP: "10.0.0.2", DstIP: "10.0.0.1", DstPort: port, Protocol: "tcp"}, 30)
+		if err == nil || !strings.Contains(err.Error(), "out of range") {
+			t.Errorf("port %d: got error %v, want out of range", port, err)
+		}
+	}
+}

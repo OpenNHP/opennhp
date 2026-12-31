@@ -12,7 +12,25 @@
 #     --server-private-ip 10.0.1.10 \
 #     --ac-private-ip 10.0.1.20 \
 #     --domain opennhp.org \
-#     [--regenerate]
+#     [--regenerate] \
+#     [--rotate-dataset-key]
+#
+# --regenerate rotates the NHP, demoapp and stats-collector keys. It does NOT
+# rotate the nhp-dataset publisher deploy key: that key's public half has to be
+# registered on OpenNHP/nhp-dataset by hand, and a relay that is already
+# publishing would stop being able to push the moment a new private half landed
+# on it. --rotate-dataset-key is the separate, explicit opt-in for that.
+#
+# --rotate-dataset-key does NOT replace the key in use. The new pair is written
+# to nhp_dataset_deploy_private_key_pending / nhp_dataset_deploy_public_key_pending
+# and the active pair is left exactly as it is, because the relay's copy of the
+# active private half is the last copy of a key GitHub accepts and this script
+# must not be able to destroy it: the operator needs a window to register the
+# new public half, and a rotation run used to overwrite both the secret and (in
+# the same run) the relay before anyone could. deploy-xdpstats promotes the
+# pending pair into the active fields only after a dry-run push against
+# nhp-dataset succeeds with it (which proves write access, not just that the
+# key is registered).
 #
 # Requires: jq, aws cli, built nhp-serverd/nhp-acd/nhp-relayd binaries
 
@@ -26,6 +44,7 @@ SERVER_PRIVATE_IP=""
 AC_PRIVATE_IP=""
 DOMAIN="opennhp.org"
 REGENERATE=false
+ROTATE_DATASET_KEY=false
 AWS_SECRET_ID="opennhp/demo"
 
 while [[ $# -gt 0 ]]; do
@@ -37,6 +56,7 @@ while [[ $# -gt 0 ]]; do
     --ac-private-ip)  AC_PRIVATE_IP="$2"; shift 2 ;;
     --domain)         DOMAIN="$2"; shift 2 ;;
     --regenerate)     REGENERATE=true; shift ;;
+    --rotate-dataset-key) ROTATE_DATASET_KEY=true; shift ;;
     *) echo "Unknown option: $1"; exit 1 ;;
   esac
 done
@@ -57,6 +77,7 @@ echo "  Server IP:      $SERVER_PRIVATE_IP"
 echo "  AC IP:          $AC_PRIVATE_IP"
 echo "  Domain:         $DOMAIN"
 echo "  Regenerate:     $REGENERATE"
+echo "  Rotate dataset key: $ROTATE_DATASET_KEY"
 echo ""
 
 # --- Validate NHP knock port BEFORE any AWS / file work ---
@@ -130,6 +151,34 @@ EXISTING_DEMOAPP_SESSION_KEY=$(echo "$SECRETS_JSON" | jq -r '.demoapp_session_ke
 # Ed25519 is preferred over RSA for the small line and fast verification.
 EXISTING_STATS_COLLECTOR_PRIV=$(echo "$SECRETS_JSON" | jq -r '.stats_collector_ssh_private_key // empty')
 EXISTING_STATS_COLLECTOR_PUB=$(echo "$SECRETS_JSON" | jq -r '.stats_collector_ssh_public_key // empty')
+# nhp-dataset publisher SSH keypair. The relay uses this private key to push
+# sanitized nhp-server XDP logs to OpenNHP/nhp-dataset. It is a *deploy key*
+# scoped to that one repository (write access there and nowhere else), and its
+# public half has to be registered on nhp-dataset by a maintainer before the
+# publisher can push — see terraform/demo/RUNBOOK.md. Passphrase-less, 0600 on
+# the relay at ~/.ssh/nhp_dataset_key. It is deliberately NOT part of
+# --regenerate: rotating it without registering the new public half on
+# nhp-dataset first leaves the relay holding a key GitHub does not accept, and
+# every publish run after that fails. --rotate-dataset-key is the separate
+# opt-in, and the deploy checks the key against GitHub on every install that
+# has publishing on.
+#
+# A rotation is written to the *_pending fields and never to the active ones:
+# deploy-xdpstats promotes the pending pair only after a dry-run push against
+# nhp-dataset succeeds with it, so the key in use (in this secret and on the
+# relay) survives until a replacement is known to work.
+EXISTING_NHP_DATASET_PRIV=$(echo "$SECRETS_JSON" | jq -r '.nhp_dataset_deploy_private_key // empty')
+EXISTING_NHP_DATASET_PUB=$(echo "$SECRETS_JSON" | jq -r '.nhp_dataset_deploy_public_key // empty')
+EXISTING_NHP_DATASET_PEND_PRIV=$(echo "$SECRETS_JSON" | jq -r '.nhp_dataset_deploy_private_key_pending // empty')
+EXISTING_NHP_DATASET_PEND_PUB=$(echo "$SECRETS_JSON" | jq -r '.nhp_dataset_deploy_public_key_pending // empty')
+# nhp_dataset_signing_private_key is NOT generated and NOT written. The
+# exporter can sign a manifest (-sign-key) and nhp-dataset can verify one, but
+# nothing in the pipeline passes a signing key and no key is registered in
+# nhp-dataset's vendors/opennhp/signing-key.pub, so every manifest is
+# published unsigned ("signature": null, which the dataset accepts). A value
+# left in the secret by an earlier version of this script is read only to say
+# so; it is never overwritten and never used.
+EXISTING_NHP_DATASET_SIGN_PRIV=$(echo "$SECRETS_JSON" | jq -r '.nhp_dataset_signing_private_key // empty')
 
 # --- Generate or reuse keys ---
 generate_keys() {
@@ -321,6 +370,100 @@ while IFS= read -r line; do
   [ -n "$line" ] && printf '::add-mask::%s\n' "$line"
 done <<< "$STATS_COLLECTOR_SSH_PRIVATE_KEY"
 
+# --- nhp-dataset publisher deploy key ---------------------------------------
+# Same idempotent shape as the collector keypair above, including the mktemp -d
+# (ssh-keygen refuses to write over an existing file and would prompt on a
+# non-TTY runner).
+NHP_DATASET_KEYGEN_DIR=$(mktemp -d -t nhp_dataset_keygen.XXXXXX)
+NHP_DATASET_KEYGEN_OUT="$NHP_DATASET_KEYGEN_DIR/dataset_key"
+# The active pair is only ever *read* here; the pending pair is the only thing
+# this script may write. Both are empty when there is nothing to write, and the
+# jq merge below adds a field only when its value is non-empty, so an untouched
+# field is left exactly as it is in opennhp/demo.
+NHP_DATASET_DEPLOY_PRIVATE_KEY=""
+NHP_DATASET_DEPLOY_PUBLIC_KEY=""
+NHP_DATASET_PENDING_PRIVATE_KEY=""
+NHP_DATASET_PENDING_PUBLIC_KEY=""
+# A pending pair with only one half is a secret nobody can promote and nobody
+# can rotate cleanly: refuse rather than quietly mint a key on top of it.
+if [[ -n "$EXISTING_NHP_DATASET_PEND_PRIV" && -z "$EXISTING_NHP_DATASET_PEND_PUB" ]] ||
+   [[ -z "$EXISTING_NHP_DATASET_PEND_PRIV" && -n "$EXISTING_NHP_DATASET_PEND_PUB" ]]; then
+  echo "  ERROR: opennhp/demo carries only one half of the pending nhp-dataset" >&2
+  echo "         deploy keypair (nhp_dataset_deploy_private_key_pending /" >&2
+  echo "         nhp_dataset_deploy_public_key_pending). Restore the missing half" >&2
+  echo "         or delete both fields, then re-run." >&2
+  exit 1
+fi
+if [[ "$ROTATE_DATASET_KEY" == "true" ]]; then
+  echo "  Generating new nhp-dataset deploy keypair (pending)..." >&2
+  if [[ -n "$EXISTING_NHP_DATASET_PEND_PRIV" || -n "$EXISTING_NHP_DATASET_PEND_PUB" ]]; then
+    echo "  note: a pending pair from an earlier rotation is still in AWS SM and was" >&2
+    echo "        never promoted; this rotation replaces it. If its public half is" >&2
+    echo "        already registered on nhp-dataset, remove that deploy key." >&2
+  fi
+  ssh-keygen -t ed25519 -N "" -C "nhp-dataset-publisher" -f "$NHP_DATASET_KEYGEN_OUT" >/dev/null
+  NHP_DATASET_PENDING_PRIVATE_KEY=$(cat "$NHP_DATASET_KEYGEN_OUT")
+  NHP_DATASET_PENDING_PUBLIC_KEY=$(cat "$NHP_DATASET_KEYGEN_OUT.pub")
+  echo "  !! Register this public key on OpenNHP/nhp-dataset (Settings -> Deploy keys," >&2
+  echo "     Allow write). Nothing is installed by this run: the pair is written to" >&2
+  echo "     nhp_dataset_deploy_*_pending in opennhp/demo, the active pair and the" >&2
+  echo "     relay's key are left alone, and a LATER deploy promotes the pending pair" >&2
+  echo "     only after a dry-run push against nhp-dataset succeeds with it" >&2
+  echo "     (i.e. it is registered with write access)." >&2
+  echo "     $NHP_DATASET_PENDING_PUBLIC_KEY" >&2
+elif [[ -n "$EXISTING_NHP_DATASET_PRIV" && -n "$EXISTING_NHP_DATASET_PUB" ]]; then
+  echo "  Reusing existing nhp-dataset deploy keypair from AWS SM" >&2
+  if [[ "$REGENERATE" == "true" ]]; then
+    echo "  (--regenerate does not rotate it; pass --rotate-dataset-key for that)" >&2
+  fi
+  NHP_DATASET_DEPLOY_PRIVATE_KEY="$EXISTING_NHP_DATASET_PRIV"
+  NHP_DATASET_DEPLOY_PUBLIC_KEY="$EXISTING_NHP_DATASET_PUB"
+  if [[ -n "$EXISTING_NHP_DATASET_PEND_PRIV" || -n "$EXISTING_NHP_DATASET_PEND_PUB" ]]; then
+    echo "  note: a pending nhp-dataset keypair is waiting in AWS SM. It is not" >&2
+    echo "        promoted here: deploy-xdpstats promotes it (and only then installs" >&2
+    echo "        it on the relay) once a dry-run push succeeds with it." >&2
+    echo "     $EXISTING_NHP_DATASET_PEND_PUB" >&2
+  fi
+elif [[ -n "$EXISTING_NHP_DATASET_PEND_PRIV" && -n "$EXISTING_NHP_DATASET_PEND_PUB" ]]; then
+  # No active pair but a pending one: do not mint a second key on top of it.
+  # deploy-xdpstats promotes the pending pair after its dry-run push check, which
+  # is the only thing that may create an active pair from nothing.
+  echo "  No active nhp-dataset deploy keypair in AWS SM, but a pending one is" >&2
+  echo "  waiting: leaving both as they are. deploy-xdpstats promotes the pending" >&2
+  echo "  pair once a dry-run push succeeds with it." >&2
+  echo "     $EXISTING_NHP_DATASET_PEND_PUB" >&2
+else
+  # First key ever: there is no working key to protect, so it is written
+  # straight to the active fields. It still has to be registered on
+  # nhp-dataset before anything can push.
+  echo "  Generating new nhp-dataset deploy keypair..." >&2
+  ssh-keygen -t ed25519 -N "" -C "nhp-dataset-publisher" -f "$NHP_DATASET_KEYGEN_OUT" >/dev/null
+  NHP_DATASET_DEPLOY_PRIVATE_KEY=$(cat "$NHP_DATASET_KEYGEN_OUT")
+  NHP_DATASET_DEPLOY_PUBLIC_KEY=$(cat "$NHP_DATASET_KEYGEN_OUT.pub")
+  echo "  !! Register this public key on OpenNHP/nhp-dataset (Settings -> Deploy keys," >&2
+  echo "     Allow write) before the publisher can push. The deploy job refuses to" >&2
+  echo "     replace a key the relay already holds with one GitHub does not accept." >&2
+  echo "     $NHP_DATASET_DEPLOY_PUBLIC_KEY" >&2
+fi
+rm -rf "$NHP_DATASET_KEYGEN_DIR"
+for key_material in "$NHP_DATASET_DEPLOY_PRIVATE_KEY" "$NHP_DATASET_PENDING_PRIVATE_KEY"; do
+  while IFS= read -r line; do
+    [ -n "$line" ] && printf '::add-mask::%s\n' "$line"
+  done <<< "$key_material"
+done
+
+# Manifest signing: nothing is generated and nothing is written. The field is
+# left exactly as it is in opennhp/demo (the jq merge below does not mention
+# it), so an old value is neither rotated nor deleted behind the operator's
+# back — it is simply unused.
+if [[ -n "$EXISTING_NHP_DATASET_SIGN_PRIV" ]]; then
+  echo "  note: nhp_dataset_signing_private_key is present in AWS SM but nothing uses it" >&2
+  echo "        (no manifest is signed; the dataset accepts signature: null). It is left" >&2
+  echo "        untouched and is safe to delete from the secret." >&2
+else
+  echo "  Manifest signing is not configured: no signing key is generated (manifests are published unsigned)" >&2
+fi
+
 echo ""
 echo "--- Key summary ---"
 echo "  Server public key (Curve25519): ${NHP_SERVER_PUBLIC_KEY:0:20}..."
@@ -358,7 +501,19 @@ UPDATED_SECRETS=$(echo "$SECRETS_JSON" | jq \
   --arg dsk "$DEMOAPP_SESSION_KEY" \
   --arg scp "$STATS_COLLECTOR_SSH_PRIVATE_KEY" \
   --arg scq "$STATS_COLLECTOR_SSH_PUBLIC_KEY" \
-  '. + {
+  --arg ndp "$NHP_DATASET_DEPLOY_PRIVATE_KEY" \
+  --arg ndq "$NHP_DATASET_DEPLOY_PUBLIC_KEY" \
+  --arg ndpn "$NHP_DATASET_PENDING_PRIVATE_KEY" \
+  --arg ndqn "$NHP_DATASET_PENDING_PUBLIC_KEY" \
+  '. + (if $ndp != "" then {
+    nhp_dataset_deploy_private_key: $ndp,
+    nhp_dataset_deploy_public_key: $ndq
+  } else {} end)
+  + (if $ndpn != "" then {
+    nhp_dataset_deploy_private_key_pending: $ndpn,
+    nhp_dataset_deploy_public_key_pending: $ndqn
+  } else {} end)
+  + {
     nhp_server_private_key: $sk,
     nhp_server_public_key: $sp,
     nhp_server_sm2_public_key: $ssp,

@@ -1,0 +1,38 @@
+# Our own infrastructure, for the nhp-dataset publisher.
+#
+# Rendered by deploy-xdpstats (envsubst) into
+# /home/ec2-user/xdpstats/deny.txt on the relay and read by
+# `xdplog-report export`. Everything here is treated as "not somebody else's
+# observation": a line whose source address is in this list is dropped whole,
+# and the independent validation pass refuses to publish any file in which one
+# of these addresses, hostnames or identifiers appears anywhere.
+#
+# Syntax, one rule per whitespace-separated field (several per line are fine):
+#   <ip>            a single address
+#   <cidr>          a prefix
+#   host:<suffix>   a hostname suffix, matched case-insensitively
+#   re:<regexp>     a regular expression over the whole line
+# A field that parses as none of these fails the run; a rule is never
+# silently skipped.
+#
+# An empty list is refused: the checks would be vacuous.
+#
+# Keep the historical addresses below. An instance that has been replaced
+# still has a log full of its old address, and the raw cache goes back 90
+# days.
+
+# --- current demo hosts (rendered from Terraform outputs) ---
+${SERVER_PUBLIC_IP}  ${SERVER_PRIVATE_IP}
+${RELAY_PUBLIC_IP}   ${RELAY_PRIVATE_IP}
+${AC_PUBLIC_IP}      ${AC_PRIVATE_IP}
+
+# --- the VPC subnet, so a replaced instance's private address is covered ---
+${SUBNET_CIDR}
+
+# --- link-local: DHCP, NTP and IMDS answers are not third-party traffic ---
+169.254.0.0/16
+
+# --- identifiers ---
+host:.opennhp.org
+re:\bi-[0-9a-f]{17}\b
+re:\bip-10-\d+-\d+-\d+\.ec2\.internal\b

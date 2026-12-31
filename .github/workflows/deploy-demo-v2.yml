@@ -36,6 +36,35 @@ on:
           - 'no'
           - 'yes'
         default: 'no'
+      dataset_publish:
+        description: 'nhp-dataset publisher: keep = leave the relay publishing state exactly as it is (default; a routine deploy must not turn publishing off), yes = install and make sure publishing is on, disable = stop publishing'
+        required: false
+        type: choice
+        options:
+          - 'keep'
+          - 'yes'
+          - 'disable'
+        default: 'keep'
+      dataset_publish_enable:
+        description: 'First enable only (needs dataset_publish=yes and a day staged by an earlier run): keep it no until the staged day has been reviewed. Ignored once a day has been reviewed on this relay.'
+        required: false
+        type: choice
+        options:
+          - 'no'
+          - 'yes'
+        default: 'no'
+      dataset_privacy_signoff:
+        description: 'Required for the FIRST enable of the nhp-dataset publisher: a reference (URL or issue/PR reference) to the maintainers'' recorded decision to publish full third-party source addresses. Recorded on the relay and in the run summary. Ignored once a day has been reviewed on this relay.'
+        required: false
+        default: ''
+      rotate_dataset_key:
+        description: 'Rotate the nhp-dataset publisher deploy key (separate from regenerate_keys, which never touches it). Nothing is installed by the rotation run: the new pair is written to the *_pending fields in opennhp/demo and a LATER deploy promotes it only after a dry-run push against nhp-dataset succeeds with it (proving write access, not just registration), so publishing keeps working until the new public half is registered with write access.'
+        required: false
+        type: choice
+        options:
+          - 'no'
+          - 'yes'
+        default: 'no'
       deploy_binaries:
         description: 'Deploy binaries (serverd/acd/relayd + plugins)'
         required: true
@@ -71,6 +100,7 @@ env:
   CONFIRM: ${{ github.event.inputs.confirm }}
   DEPLOY_BINARIES: ${{ github.event.inputs.deploy_binaries }}
   REGENERATE_KEYS: ${{ github.event.inputs.regenerate_keys }}
+  ROTATE_DATASET_KEY: ${{ github.event.inputs.rotate_dataset_key }}
   ACME_EMAIL: dev@layerv.ai
   # NOTE: there is no DOMAIN_SERVER / LEGACY_DOMAIN_SERVER here any more. The
   # nhp-server's HTTP demo login page was retired, so the server host no
@@ -460,6 +490,7 @@ jobs:
       ac_private_ip: ${{ steps.tf_outputs.outputs.ac_private_ip }}
       relay_public_ip: ${{ steps.tf_outputs.outputs.relay_public_ip }}
       relay_private_ip: ${{ steps.tf_outputs.outputs.relay_private_ip }}
+      subnet_cidr: ${{ steps.tf_outputs.outputs.subnet_cidr }}
       nhp_listen_port: ${{ steps.nhp_port.outputs.NHP_LISTEN_PORT }}
       xdp_min_frame_bytes: ${{ steps.xdp_env.outputs.min_frame_bytes }}
 
@@ -829,6 +860,19 @@ jobs:
             echo "WARNING: Regenerating all NHP keys"
           fi
 
+          # The nhp-dataset publisher deploy key is not part of --regenerate:
+          # its public half has to be registered on OpenNHP/nhp-dataset by hand,
+          # and a relay that is already publishing cannot push with a key GitHub
+          # does not accept. Rotating it is this separate opt-in, and it only
+          # writes a *pending* pair: the key in use (here and on the relay) is
+          # left alone until deploy-xdpstats has proved with a dry-run push that
+          # GitHub accepts the replacement for writing.
+          ROTATE_DATASET_FLAG=""
+          if [ "${{ env.ROTATE_DATASET_KEY }}" = "yes" ]; then
+            ROTATE_DATASET_FLAG="--rotate-dataset-key"
+            echo "WARNING: Rotating the nhp-dataset deploy key into the *_pending fields; register the new public half on OpenNHP/nhp-dataset with write access, and a later deploy promotes it once a dry-run push succeeds with it"
+          fi
+
           ./scripts/generate-nhp-keys.sh \
             --binary-dir ./artifact/bin \
             --template-dir ./deploy/config-templates \
@@ -836,7 +880,8 @@ jobs:
             --server-private-ip "${{ steps.tf_outputs.outputs.server_private_ip }}" \
             --ac-private-ip "${{ steps.tf_outputs.outputs.ac_private_ip }}" \
             --domain opennhp.org \
-            $REGEN_FLAG
+            $REGEN_FLAG \
+            $ROTATE_DATASET_FLAG
 
           echo "Generated configs:"
           find ./artifact/configs -type f | sort
@@ -4237,6 +4282,571 @@ jobs:
           # 5. Ensure the collector can reach its lock file (raw/.lock).
           #    ssh-ed ec2-user is fine; the script runs as the same user.
           ssh $SSH_OPTS $TARGET "touch $REMOTE_DIR/collect.log && chmod 0640 $REMOTE_DIR/collect.log"
+
+      - name: Fetch the nhp-dataset publisher keypair
+        id: dataset_key
+        env:
+          DATASET_PUBLISH: ${{ github.event.inputs.dataset_publish }}
+        run: |
+          set -euo pipefail
+
+          SECRET=$(aws secretsmanager get-secret-value \
+            --secret-id opennhp/demo \
+            --region ${{ env.AWS_REGION }} \
+            --query SecretString --output text)
+          DS_PRIV=$(printf '%s' "$SECRET" | jq -r '.nhp_dataset_deploy_private_key // empty')
+          DS_PUB=$(printf '%s' "$SECRET" | jq -r '.nhp_dataset_deploy_public_key // empty')
+          # A rotation is never written over the active pair: generate-nhp-keys.sh
+          # --rotate-dataset-key puts the new pair in these two fields and leaves
+          # the key in use alone, because the relay's copy of the active private
+          # half is the last copy of a key GitHub accepts and a rotation run used
+          # to overwrite the secret and then the relay in the same run, before
+          # anybody could register the new public half. The pending pair is
+          # promoted below, and only after GitHub has accepted it.
+          PEND_PRIV=$(printf '%s' "$SECRET" | jq -r '.nhp_dataset_deploy_private_key_pending // empty')
+          PEND_PUB=$(printf '%s' "$SECRET" | jq -r '.nhp_dataset_deploy_public_key_pending // empty')
+
+          # The publishable half must match the private half: a partial rotation
+          # in opennhp/demo would otherwise install a key the relay cannot
+          # authenticate with, and the failure would only show up as a red timer
+          # the next morning. Same shape as the collector keypair check above
+          # (compare "<type> <base64>", not the whole line: ssh-keygen -y drops
+          # the comment).
+          pair_matches() {
+            local priv="$1" pub="$2" what="$3" tmp keygen_out priv_fp pub_fp
+            tmp=$(mktemp)
+            printf '%s\n' "$priv" > "$tmp"
+            chmod 600 "$tmp"
+            if ! keygen_out=$(ssh-keygen -y -f "$tmp" 2>&1); then
+              echo "ERROR: ssh-keygen could not parse $what" >&2
+              printf '       %s\n' "$keygen_out" >&2
+              rm -f "$tmp"
+              return 1
+            fi
+            rm -f "$tmp"
+            priv_fp=$(printf '%s\n' "$keygen_out" | awk '{print $1" "$2}')
+            pub_fp=$(printf '%s' "$pub" | awk '{print $1" "$2}')
+            [ -n "$priv_fp" ] && [ "$priv_fp" = "$pub_fp" ]
+          }
+
+          # Write-access check of one private key against nhp-dataset, from the
+          # runner. `git ls-remote` proves only that the key is registered and
+          # may READ (the repository is public), which a deploy key registered
+          # without "Allow write" satisfies exactly as well as a writable one —
+          # so promoting such a key would leave the relay unable to push while
+          # every gate kept reporting it as accepted. GitHub decides read-only
+          # vs write when the receive-pack connection opens, so a --dry-run
+          # push of a throwaway commit to a ref that does not exist is refused
+          # for a read-only key ("The key you are authenticating with has been
+          # marked as read only") and, being a dry run, never creates the ref.
+          # GitHub's host keys are the pinned ones the publisher uses on the
+          # relay (never TOFU), and IdentitiesOnly=yes keeps the runner's own
+          # credentials out of it. Nothing on the relay is touched by this.
+          PROBE_REF="_probe-${GITHUB_RUN_ID}-$$"
+          github_can_write() {
+            local key_file="$1" out probe
+            probe=$(mktemp -d)
+            if ! out=$(
+              git init -q "$probe/repo" &&
+              git -C "$probe/repo" -c user.name=probe -c user.email=probe@example.invalid \
+                  -c commit.gpgsign=false commit -q --allow-empty -m probe &&
+              GIT_SSH_COMMAND="ssh -i $key_file -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$PWD/repo/deploy/config-templates/xdpstats/github_known_hosts -o BatchMode=yes" \
+                git -C "$probe/repo" push --dry-run git@github.com:OpenNHP/nhp-dataset.git \
+                  "HEAD:refs/heads/$PROBE_REF" 2>&1
+            ); then
+              printf '%s\n' "$out" | sed 's/^/       /' >&2
+              rm -rf "$probe"
+              return 1
+            fi
+            rm -rf "$probe"
+          }
+
+          if [ -n "$PEND_PRIV" ] || [ -n "$PEND_PUB" ]; then
+            if [ -z "$PEND_PRIV" ] || [ -z "$PEND_PUB" ]; then
+              echo "ERROR: opennhp/demo carries only one half of the pending nhp-dataset deploy keypair (nhp_dataset_deploy_private_key_pending / nhp_dataset_deploy_public_key_pending). Restore the missing half or delete both fields, then re-run." >&2
+              exit 1
+            fi
+            if ! pair_matches "$PEND_PRIV" "$PEND_PUB" "nhp_dataset_deploy_private_key_pending"; then
+              echo "ERROR: the pending nhp-dataset public key does not match the pending private key in opennhp/demo" >&2
+              exit 1
+            fi
+            PEND_TMP=$(mktemp)
+            printf '%s\n' "$PEND_PRIV" > "$PEND_TMP"
+            chmod 600 "$PEND_TMP"
+            while IFS= read -r line; do
+              [ -n "$line" ] && printf '::add-mask::%s\n' "$line"
+            done <<< "$PEND_PRIV"
+            echo "a rotated nhp-dataset deploy key is pending in opennhp/demo; checking that GitHub accepts it for WRITING (a dry-run push to a ref that does not exist) before anything is promoted or installed"
+            if github_can_write "$PEND_TMP"; then
+              rm -f "$PEND_TMP"
+              # Promote: the pending pair becomes the active pair and the
+              # pending fields are removed, so a later run cannot promote the
+              # same key twice. The whole secret is rewritten from the value
+              # read above, which preserves every unrelated field.
+              UPDATED=$(printf '%s' "$SECRET" | jq \
+                --arg p "$PEND_PRIV" --arg q "$PEND_PUB" \
+                '. + {nhp_dataset_deploy_private_key: $p, nhp_dataset_deploy_public_key: $q}
+                 | del(.nhp_dataset_deploy_private_key_pending, .nhp_dataset_deploy_public_key_pending)')
+              aws secretsmanager put-secret-value \
+                --secret-id opennhp/demo \
+                --region ${{ env.AWS_REGION }} \
+                --secret-string "$UPDATED"
+              DS_PRIV="$PEND_PRIV"
+              DS_PUB="$PEND_PUB"
+              echo "promoted the pending nhp-dataset deploy key: a dry-run push with it succeeded, so it has write access on nhp-dataset, it is now the active pair in opennhp/demo and is the key this run installs."
+              echo "note: once this deploy is green, remove the previous deploy key on OpenNHP/nhp-dataset (Settings -> Deploy keys)."
+            else
+              rm -f "$PEND_TMP"
+              echo "::warning::the rotated nhp-dataset deploy key pending in opennhp/demo is not accepted by GitHub for writing (a dry-run push failed: it is not registered, or it is registered without 'Allow write'). Nothing is promoted and nothing is installed: the active key in opennhp/demo and the relay's key are untouched, so a relay that is publishing keeps publishing. Register this public half on OpenNHP/nhp-dataset (Settings -> Deploy keys, Allow write) and re-run this workflow."
+              echo "         pending public key: $PEND_PUB"
+            fi
+          fi
+
+          if [ -z "$DS_PRIV" ] || [ -z "$DS_PUB" ]; then
+            if [ "$DATASET_PUBLISH" = "yes" ]; then
+              echo "ERROR: no usable nhp_dataset_deploy_private_key / _public_key in opennhp/demo." >&2
+              echo "Run scripts/generate-nhp-keys.sh to create them (or, if a rotated pair is" >&2
+              echo "waiting in the *_pending fields, register its public half on" >&2
+              echo "OpenNHP/nhp-dataset as a deploy key with write access first), then re-run" >&2
+              echo "(see terraform/demo/RUNBOOK.md, 'XDP dataset publisher')." >&2
+              exit 1
+            fi
+            echo "note: no nhp-dataset deploy key in opennhp/demo yet; the publisher is not installed."
+            echo "have_key=false" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+
+          if ! pair_matches "$DS_PRIV" "$DS_PUB" "nhp_dataset_deploy_private_key"; then
+            echo "ERROR: nhp_dataset_deploy public key does not match the private key in opennhp/demo" >&2
+            exit 1
+          fi
+
+          printf '%s\n' "$DS_PRIV" > ~/.ssh/nhp_dataset_key
+          chmod 600 ~/.ssh/nhp_dataset_key
+          while IFS= read -r line; do
+            [ -n "$line" ] && printf '::add-mask::%s\n' "$line"
+          done <<< "$DS_PRIV"
+          echo "have_key=true" >> $GITHUB_OUTPUT
+
+      - name: Install the nhp-dataset publisher (script, units, deny list)
+        if: steps.dataset_key.outputs.have_key == 'true'
+        env:
+          RELAY_IP: ${{ needs.configure.outputs.relay_public_ip }}
+          SERVER_PUBLIC_IP: ${{ needs.configure.outputs.server_public_ip }}
+          SERVER_PRIVATE_IP: ${{ needs.configure.outputs.server_private_ip }}
+          RELAY_PUBLIC_IP: ${{ needs.configure.outputs.relay_public_ip }}
+          RELAY_PRIVATE_IP: ${{ needs.configure.outputs.relay_private_ip }}
+          AC_PUBLIC_IP: ${{ needs.configure.outputs.ac_public_ip }}
+          AC_PRIVATE_IP: ${{ needs.configure.outputs.ac_private_ip }}
+          SUBNET_CIDR: ${{ needs.configure.outputs.subnet_cidr }}
+          DATASET_PUBLISH: ${{ github.event.inputs.dataset_publish }}
+          DATASET_PUBLISH_ENABLE: ${{ github.event.inputs.dataset_publish_enable }}
+          DATASET_PRIVACY_SIGNOFF: ${{ github.event.inputs.dataset_privacy_signoff }}
+        run: |
+          # This block is larger than GitHub Actions' 21000-character expression
+          # limit, so it must stay free of any dollar-brace template: one
+          # expression makes the whole scalar a template and breaks workflow
+          # parsing. New values belong in this step's env: above, read as
+          # shell variables.
+          set -euo pipefail
+          SSH_OPTS="-i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o BatchMode=yes"
+          TARGET="$DEPLOY_USER@$RELAY_IP"
+          REMOTE_DIR="/home/$DEPLOY_USER/xdpstats"
+
+          # The publisher is the only thing on the relay that pushes to a git
+          # remote, and git is not in the base AMI.
+          ssh $SSH_OPTS $TARGET "command -v git >/dev/null 2>&1 || sudo dnf install -y git"
+
+          # The deny list: our own addresses, hostnames and instance ids. The
+          # exporter refuses to run with an empty list, and a rendered file that
+          # is missing one of the current addresses would publish that address.
+          envsubst '$SERVER_PUBLIC_IP $SERVER_PRIVATE_IP $RELAY_PUBLIC_IP $RELAY_PRIVATE_IP $AC_PUBLIC_IP $AC_PRIVATE_IP $SUBNET_CIDR' \
+            < repo/deploy/config-templates/xdpstats/deny.txt > /tmp/deny.txt
+
+          for addr in "$SERVER_PUBLIC_IP" "$SERVER_PRIVATE_IP" "$RELAY_PUBLIC_IP" \
+                      "$RELAY_PRIVATE_IP" "$AC_PUBLIC_IP" "$AC_PRIVATE_IP"; do
+            if ! printf '%s' "$addr" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "ERROR: '$addr' from the configure job is not an IPv4 address; refusing to render deny.txt" >&2
+              exit 1
+            fi
+            if ! grep -qw -- "$addr" /tmp/deny.txt; then
+              echo "ERROR: the rendered deny list does not contain $addr" >&2
+              exit 1
+            fi
+          done
+          if grep -q '\${' /tmp/deny.txt; then
+            echo "ERROR: the rendered deny list still has unrendered variables" >&2
+            exit 1
+          fi
+
+          # Write-access probe, same as the keypair step: `git ls-remote` proves
+          # only read access (the repository is public), which a deploy key
+          # registered without "Allow write" satisfies too, and a relay left
+          # with such a key fails every nightly push while every gate keeps
+          # reporting it as accepted. A --dry-run push of a throwaway commit to
+          # a ref that does not exist is refused for a read-only key and never
+          # creates the ref.
+          PROBE_REF="_probe-${GITHUB_RUN_ID}-$$"
+          github_can_write() {
+            local key_file="$1" out probe
+            probe=$(mktemp -d)
+            if ! out=$(
+              git init -q "$probe/repo" &&
+              git -C "$probe/repo" -c user.name=probe -c user.email=probe@example.invalid \
+                  -c commit.gpgsign=false commit -q --allow-empty -m probe &&
+              GIT_SSH_COMMAND="ssh -i $key_file -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$PWD/repo/deploy/config-templates/xdpstats/github_known_hosts -o BatchMode=yes" \
+                git -C "$probe/repo" push --dry-run git@github.com:OpenNHP/nhp-dataset.git \
+                  "HEAD:refs/heads/$PROBE_REF" 2>&1
+            ); then
+              printf '%s\n' "$out" | sed 's/^/       /' >&2
+              rm -rf "$probe"
+              return 1
+            fi
+            rm -rf "$probe"
+          }
+
+          # dataset_publish=disable does not touch the relay's key at all: it is
+          # the one way to stop publishing and must not be able to fail on a key
+          # check (or to replace a working key while turning publishing off).
+          if [ "$DATASET_PUBLISH" != "disable" ]; then
+            # Never replace a key the relay already holds with one GitHub does
+            # not accept for writing. The relay's copy is the last copy of a
+            # working key whenever the secret's pair is not the one that is
+            # installed, so overwriting it first and checking afterwards (which
+            # is what require_dataset_key does) turns a key that was merely not
+            # registered yet into a key nobody has any more. The comparison is
+            # on "<type> <base64>", not the whole line, and the check runs on
+            # the runner with the pinned GitHub host keys, so it reads nothing
+            # on the relay but the public half.
+            NEW_KEY_PUB=$(ssh-keygen -y -f ~/.ssh/nhp_dataset_key | awk '{print $1" "$2}')
+            RELAY_KEY_PUB="$(ssh $SSH_OPTS $TARGET \
+              'if [ -r "$HOME/.ssh/nhp_dataset_key" ]; then \
+                 ssh-keygen -y -f "$HOME/.ssh/nhp_dataset_key" 2>/dev/null | awk "{print \$1\" \"\$2}"; \
+               fi' || true)"
+            if [ -n "$RELAY_KEY_PUB" ] && [ "$RELAY_KEY_PUB" != "$NEW_KEY_PUB" ]; then
+              echo "the relay holds a different nhp-dataset deploy key; checking that GitHub accepts the new one for writing before replacing it"
+              if ! github_can_write "$HOME/.ssh/nhp_dataset_key"; then
+                echo "::error::refusing to overwrite the relay's nhp-dataset deploy key with one GitHub does not accept for writing (a dry-run push failed: it is not registered, or it is registered without 'Allow write'). The relay's key is left exactly as it is and keeps working. Register the public half from opennhp/demo (nhp_dataset_deploy_public_key) on OpenNHP/nhp-dataset as a deploy key with write access, or put the previous pair back in the secret, then re-run."
+                exit 1
+              fi
+              echo "the new nhp-dataset deploy key has write access on nhp-dataset; replacing the relay's key."
+            fi
+
+            scp $SSH_OPTS ~/.ssh/nhp_dataset_key $TARGET:/tmp/nhp_dataset_key
+          else
+            echo "dataset_publish=disable: the relay's nhp-dataset deploy key is left exactly as it is."
+          fi
+          scp $SSH_OPTS repo/deploy/config-templates/xdpstats/github_known_hosts $TARGET:/tmp/known_hosts_dataset
+          scp $SSH_OPTS /tmp/deny.txt $TARGET:/tmp/deny.txt
+          # Staged in /tmp like every other artifact: the install below has to
+          # set the mode (the unit runs the script as ec2-user, 0750), and
+          # `install src dst` with src == dst fails outright on GNU coreutils
+          # ("are the same file") and takes the whole job down with it.
+          scp $SSH_OPTS repo/deploy/scripts/xdpstats-publish.sh $TARGET:/tmp/xdpstats-publish.sh
+          scp $SSH_OPTS repo/deploy/scripts/xdpstats-publish.service $TARGET:/tmp/xdpstats-publish.service
+          scp $SSH_OPTS repo/deploy/scripts/xdpstats-publish.timer   $TARGET:/tmp/xdpstats-publish.timer
+
+          # PUBLISH is the value written into /etc/nhp-xdpstats-dataset by the
+          # install below, or "keep" to leave that file exactly as it is (the
+          # install still creates it with 0 when it does not exist yet).
+          #
+          # dataset_publish=yes deliberately does NOT write 1 here. The switch
+          # used to be turned on by the install, before require_dataset_key,
+          # before the staged-day review and before the privacy sign-off check,
+          # so every run that failed one of those gates — including the ordinary
+          # first "stage a day for review" run — left the relay with switch=1
+          # and only the disabled timer between it and publishing up to 90 days
+          # of full third-party source addresses without a recorded sign-off.
+          # The gate section below turns the switch off first on a relay that
+          # has not been reviewed, and turns it on only in the two branches
+          # that enable the timer.
+          case "$DATASET_PUBLISH" in
+            yes)     PUBLISH=keep ;;
+            disable) PUBLISH=0 ;;
+            keep)    PUBLISH=keep ;;
+            *) echo "ERROR: unknown dataset_publish value '$DATASET_PUBLISH'" >&2; exit 1 ;;
+          esac
+
+          ssh $SSH_OPTS $TARGET \
+            "set -e; \
+             umask 077; \
+             if [ -f /tmp/nhp_dataset_key ]; then \
+               install -m 0600 /tmp/nhp_dataset_key \$HOME/.ssh/nhp_dataset_key; \
+             fi; \
+             install -m 0644 /tmp/known_hosts_dataset \$HOME/.ssh/known_hosts_dataset; \
+             install -m 0640 /tmp/deny.txt $REMOTE_DIR/deny.txt; \
+             install -m 0750 /tmp/xdpstats-publish.sh $REMOTE_DIR/xdpstats-publish.sh; \
+             sudo install -m 0644 /tmp/xdpstats-publish.service /etc/systemd/system/xdpstats-publish.service; \
+             sudo install -m 0644 /tmp/xdpstats-publish.timer   /etc/systemd/system/xdpstats-publish.timer; \
+             if [ '$PUBLISH' != keep ]; then \
+               printf 'XDPSTATS_DATASET_PUBLISH=%s\n' '$PUBLISH' | sudo tee /etc/nhp-xdpstats-dataset >/dev/null; \
+             elif [ ! -f /etc/nhp-xdpstats-dataset ]; then \
+               printf 'XDPSTATS_DATASET_PUBLISH=0\n' | sudo tee /etc/nhp-xdpstats-dataset >/dev/null; \
+             fi; \
+             sudo systemctl daemon-reload; \
+             rm -f /tmp/nhp_dataset_key /tmp/known_hosts_dataset /tmp/deny.txt \
+                   /tmp/xdpstats-publish.sh \
+                   /tmp/xdpstats-publish.service /tmp/xdpstats-publish.timer"
+
+          # What the relay is actually doing right now: the switch in
+          # /etc/nhp-xdpstats-dataset, whether the timer is enabled, whether a
+          # first day has already been reviewed and approved on this host (the
+          # durable marker the first-enable gates below leave behind), and
+          # whether the privacy sign-off for publishing full source addresses
+          # is recorded on it.
+          STATE="$(ssh $SSH_OPTS $TARGET 'set -e
+          sw=0
+          if [ -r /etc/nhp-xdpstats-dataset ]; then
+            sw=$(sed -n "s/^XDPSTATS_DATASET_PUBLISH=//p" /etc/nhp-xdpstats-dataset | tail -1)
+          fi
+          case "$sw" in 0|1) ;; *) sw=0 ;; esac
+          en=no
+          if systemctl is-enabled --quiet xdpstats-publish.timer 2>/dev/null; then en=yes; fi
+          rv=no
+          if [ -f "$HOME/xdpstats/publisher.reviewed" ]; then rv=yes; fi
+          ap=no
+          if [ -s "$HOME/xdpstats/publisher.privacy-approved" ]; then ap=yes; fi
+          printf "%s %s %s %s\n" "$sw" "$en" "$rv" "$ap"')"
+          SWITCH="$(printf '%s' "$STATE" | cut -d' ' -f1)"
+          ENABLED="$(printf '%s' "$STATE" | cut -d' ' -f2)"
+          REVIEWED="$(printf '%s' "$STATE" | cut -d' ' -f3)"
+          APPROVED="$(printf '%s' "$STATE" | cut -d' ' -f4)"
+          echo "dataset publisher state before this step: switch=$SWITCH timer_enabled=$ENABLED first_day_reviewed=$REVIEWED privacy_signoff_recorded=$APPROVED"
+
+          mark_reviewed() {
+            ssh $SSH_OPTS $TARGET "umask 077; \
+              printf '%s first day reviewed; publisher timer enabled by deploy-demo-v2\n' \
+                \"\$(date -u +%Y-%m-%dT%H:%M:%SZ)\" > $REMOTE_DIR/publisher.reviewed"
+          }
+
+          # The deploy key must be accepted by GitHub for WRITING on EVERY
+          # install that has publishing on, not only on the first enable. A
+          # rotated key whose public half was never registered (or a key deleted
+          # on nhp-dataset) otherwise leaves the relay unable to push with a
+          # green deploy: the timer keeps firing, every run fails, nothing
+          # watches the unit (OnFailure is unset), and the days age towards the
+          # raw cache's 90-day prune. `git ls-remote` cannot answer that
+          # question — the repository is public, so any registered deploy key
+          # passes it, including one registered without "Allow write" — so this
+          # probes with a --dry-run push of a throwaway commit to a ref that
+          # does not exist: GitHub checks the permission when the receive-pack
+          # connection opens, refuses a read-only key, and a dry run never
+          # creates the ref. Nothing is written, so it changes nothing on a keep
+          # run beyond the throwaway repository in the relay's /tmp.
+          require_dataset_key() {
+            local out remote
+            # Kept as a quoted string rather than a heredoc: the closing
+            # delimiter of a heredoc cannot be indented inside a YAML block
+            # scalar, and this has to stay readable at the step's indentation.
+            remote='set -e
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/nhp_dataset_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts_dataset -o BatchMode=yes"
+          probe=$(mktemp -d)
+          trap "rm -rf \"$probe\"" EXIT
+          git init -q "$probe/repo"
+          git -C "$probe/repo" -c user.name=probe -c user.email=probe@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m probe
+          git -C "$probe/repo" push --dry-run git@github.com:OpenNHP/nhp-dataset.git "HEAD:refs/heads/$PROBE_REF" 2>&1'
+            if ! out=$(printf '%s\n' "$remote" | ssh $SSH_OPTS $TARGET "PROBE_REF='$PROBE_REF' bash -s"); then
+              printf '%s\n' "$out" | sed 's/^/       /' >&2
+              echo "::error::the nhp-dataset deploy key on the relay is not accepted by GitHub for writing (a dry-run push failed: it is not registered, or it is registered without 'Allow write'), so nothing is being published. Register the public half from opennhp/demo (nhp_dataset_deploy_public_key) on OpenNHP/nhp-dataset as a deploy key with write access, or put the previous key back in the secret, then re-run."
+              exit 1
+            fi
+            echo "the nhp-dataset deploy key has write access on nhp-dataset (a dry-run push succeeded)."
+          }
+
+          # The same reason nothing watches the unit: say so on the run when the
+          # last publish run failed. The marker carries a timestamp and a
+          # message, never an address.
+          report_publisher_health() {
+            local out
+            out="$(ssh $SSH_OPTS $TARGET 'm="$HOME/xdpstats/publish.failed"
+            if [ -r "$m" ]; then printf "publish.failed: "; cat "$m"; fi
+            if [ "$(systemctl is-failed xdpstats-publish.service 2>/dev/null || true)" = failed ]; then
+              echo "xdpstats-publish.service is in the failed state"
+            fi
+            exit 0')" || return 0
+            if [ -n "$out" ]; then
+              echo "::warning::the nhp-dataset publisher's last run did not succeed: $(printf '%s' "$out" | tr '\n' ' ')"
+            fi
+          }
+
+          # The only place the switch is turned on: the two branches that enable
+          # the timer. The switch and the timer are set in ONE remote command,
+          # and a failure to enable the timer rolls the switch back to 0 before
+          # the step fails, so a red run can never leave switch=1 behind with
+          # nothing scheduled — where a manual `systemctl start
+          # xdpstats-publish.service` would publish the whole raw cache.
+          enable_publishing() {
+            ssh $SSH_OPTS $TARGET \
+              "printf 'XDPSTATS_DATASET_PUBLISH=1\n' | sudo tee /etc/nhp-xdpstats-dataset >/dev/null && \
+               sudo systemctl enable --now xdpstats-publish.timer && \
+               systemctl list-timers xdpstats-publish.timer --no-pager" || {
+              ssh $SSH_OPTS $TARGET \
+                "printf 'XDPSTATS_DATASET_PUBLISH=0\n' | sudo tee /etc/nhp-xdpstats-dataset >/dev/null" || true
+              echo "::error::enabling the nhp-dataset publisher failed; the publish switch was rolled back to 0, so nothing is published."
+              exit 1
+            }
+          }
+
+          if [ "$DATASET_PUBLISH" = "keep" ]; then
+            # A deploy that does not mention publishing must not change it: a
+            # config change or a binary deploy used to disable the timer here,
+            # and re-enabling cost a stage deploy plus an enable deploy because
+            # the first daily run had already wiped export/.
+            if [ "$SWITCH" = 1 ]; then
+              require_dataset_key
+              report_publisher_health
+            fi
+            if [ "$SWITCH" = 1 ] && [ "$ENABLED" = yes ] && [ "$REVIEWED" = no ]; then
+              # Nothing but a reviewed first day enables that timer with that
+              # switch, so a relay in this state has already been through the
+              # gate; record it so a later dataset_publish=yes run does not ask
+              # for a staged day the daily run has since wiped.
+              mark_reviewed
+              echo "note: publishing is on and the timer is enabled; recording the first-day review marker."
+            fi
+            echo "dataset_publish=keep: the relay's publishing state is left as it is (switch=$SWITCH, timer_enabled=$ENABLED)."
+            if [ "$DATASET_PUBLISH_ENABLE" = "yes" ]; then
+              echo "note: dataset_publish_enable=yes has no effect while dataset_publish=keep; use dataset_publish=yes."
+            fi
+            exit 0
+          fi
+
+          if [ "$DATASET_PUBLISH" = "disable" ]; then
+            # The one way to stop publishing, and it says so on the run.
+            ssh $SSH_OPTS $TARGET "sudo systemctl disable --now xdpstats-publish.timer || true; \
+                                   rm -f $REMOTE_DIR/publisher.reviewed"
+            echo "dataset publishing is off: the switch is 0 and the timer is disabled."
+            exit 0
+          fi
+
+          # dataset_publish=yes from here on.
+          #
+          # A relay that has not been reviewed yet must not be able to publish
+          # while the gates below run, after one of them fails, or after a
+          # stage-for-review run: so the switch is turned off and the timer
+          # disabled before the first gate. This also repairs a relay left with
+          # switch=1 by an earlier version of this step. An already-reviewed
+          # relay is left exactly as it is until the branch that enables it — a
+          # transient failure here must not stop a relay that is publishing.
+          ALREADY_REVIEWED=no
+          if [ "$REVIEWED" = yes ] || { [ "$SWITCH" = 1 ] && [ "$ENABLED" = yes ]; }; then
+            ALREADY_REVIEWED=yes
+          else
+            ssh $SSH_OPTS $TARGET \
+              "printf 'XDPSTATS_DATASET_PUBLISH=0\n' | sudo tee /etc/nhp-xdpstats-dataset >/dev/null; \
+               sudo systemctl disable --now xdpstats-publish.timer || true"
+            echo "this relay has no reviewed first day yet: the publish switch is 0 and the timer is disabled while the gates run."
+          fi
+
+          # Gate 1: the deploy key must actually be registered on nhp-dataset.
+          # Without this, the first failure would be tomorrow's timer run, a day
+          # late and with the day's data already one day closer to the raw
+          # cache's 90-day prune.
+          require_dataset_key
+          report_publisher_health
+
+          if [ "$ALREADY_REVIEWED" = yes ]; then
+            # Already reviewed and running on this relay. Do not stage a day
+            # again and do not ask for one that the daily run has wiped: the
+            # first-day gate applies once, not on every deploy.
+            [ "$REVIEWED" = yes ] || mark_reviewed
+            if [ "$APPROVED" != yes ]; then
+              echo "::warning::this relay has no recorded privacy sign-off (~/xdpstats/publisher.privacy-approved). The timer was enabled before the sign-off gate existed; record the maintainers' decision on the PR and write the reference to that file on the relay."
+            fi
+            enable_publishing
+            echo "the publisher was already reviewed on this relay; it is enabled and left running."
+            exit 0
+          fi
+
+          if [ "$DATASET_PUBLISH_ENABLE" != "yes" ]; then
+            # Gate 2: sanitize the most recent finished day and print its manifest
+            # and counts (never the sanitized lines: those carry full third-party
+            # source addresses, and this is a CI transcript). The staged day is
+            # left in ~/xdpstats/export/<day>/ on the relay for a human to read.
+            #
+            # The timer is deliberately NOT enabled here, and the switch is 0
+            # (it was turned off above). The timer is Persistent=true, so on a
+            # host where it has never run it fires the moment it is enabled and
+            # publishes every completed day still in the raw cache (up to 90),
+            # not just the day that was staged. Enabling is a separate run,
+            # after the review. --stage-only is the one mode that runs with the
+            # switch off, so nothing here needs it on.
+            ssh $SSH_OPTS $TARGET "$REMOTE_DIR/xdpstats-publish.sh --stage-only"
+            ssh $SSH_OPTS $TARGET "sudo systemctl disable --now xdpstats-publish.timer || true"
+            echo "a day is staged for review on the relay; the publish switch is 0 and the publisher timer is disabled."
+            echo "review $REMOTE_DIR/export/<day>/ on the relay, then re-run this workflow with dataset_publish=yes and dataset_publish_enable=yes."
+            exit 0
+          fi
+
+          # Gate 2: the decision to publish full third-party source addresses
+          # has to be recorded before the timer is enabled anywhere. This is the
+          # opposite of this repository's default (the stats site masks source
+          # addresses, and the raw cache and the facts files are kept out of the
+          # web root precisely because a full address is personal data in some
+          # jurisdictions), so it is not something a deploy may assume: the
+          # reference is written to the relay and to this run's summary, where
+          # it can be audited later.
+          SIGNOFF="$DATASET_PRIVACY_SIGNOFF"
+          if [ -z "$SIGNOFF" ]; then
+            echo "ERROR: dataset_privacy_signoff is empty. The publisher pushes full third-party source addresses to a public repository; the maintainers' decision to do that must be recorded (on the PR that introduced the publisher, or with whoever owns privacy and legal) before the timer is enabled. Pass a reference to it as dataset_privacy_signoff and re-run." >&2
+            exit 1
+          fi
+          # It is written into a shell command on the relay, so it is restricted
+          # to the characters a URL or an issue/PR reference is made of.
+          if [ "${#SIGNOFF}" -gt 300 ] || [[ "$SIGNOFF" == *[!A-Za-z0-9._:/?#=\&@%+~-]* ]]; then
+            echo "ERROR: dataset_privacy_signoff may only contain [A-Za-z0-9._:/?#=&@%+~-] (a URL or an issue/PR reference), at most 300 characters." >&2
+            exit 1
+          fi
+
+          # Gate 3: the first enable refuses unless a *previous* run staged a day
+          # on this host and that file still validates against the current deny
+          # and removal lists. A replaced relay, a wiped staging directory or a
+          # list that changed since staging all fail here, with nothing enabled.
+          # The marker written below is what makes this gate a one-time review
+          # rather than a tax on every later deploy. --staged-day answers before
+          # the script looks at the publish switch, so it works with the switch
+          # at 0 — which it is, and stays if this gate fails.
+          STAGED_DAY="$(ssh $SSH_OPTS $TARGET "$REMOTE_DIR/xdpstats-publish.sh --staged-day")"
+          echo "enabling the publisher timer; the day staged for review was $STAGED_DAY"
+
+          ssh $SSH_OPTS $TARGET "umask 077; \
+            printf '%s recorded %s by deploy-demo-v2 run ${GITHUB_RUN_ID}\n' '$SIGNOFF' \
+              \"\$(date -u +%Y-%m-%dT%H:%M:%SZ)\" > $REMOTE_DIR/publisher.privacy-approved"
+          {
+            echo "### nhp-dataset publisher"
+            echo
+            echo "- privacy sign-off for publishing full source addresses: \`$SIGNOFF\`"
+            echo "- staged day reviewed on the relay: \`$STAGED_DAY\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # Every gate has passed: this is the first place the switch is turned
+          # on, in the same remote command that enables the timer.
+          enable_publishing
+          mark_reviewed
+          echo "note: the timer is Persistent=true, so its first run fires immediately and publishes every completed day still in the raw cache, not only $STAGED_DAY."
+
+      - name: Stop the nhp-dataset publisher (dataset_publish=disable, no deploy key)
+        # The install step above is skipped when opennhp/demo has no dataset
+        # deploy key, so turning publishing off must not depend on having one.
+        if: github.event.inputs.dataset_publish == 'disable' && steps.dataset_key.outputs.have_key != 'true'
+        env:
+          RELAY_IP: ${{ needs.configure.outputs.relay_public_ip }}
+        run: |
+          set -euo pipefail
+          SSH_OPTS="-i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o BatchMode=yes"
+          TARGET="${{ env.DEPLOY_USER }}@$RELAY_IP"
+          REMOTE_DIR="/home/${{ env.DEPLOY_USER }}/xdpstats"
+          # Disabling the timer is not enough on a relay that was publishing
+          # before its key was removed from opennhp/demo: the switch would stay
+          # 1 with only a disabled timer in front of it, and a manual
+          # `systemctl start xdpstats-publish.service` would publish again with
+          # the key that is still on the relay. The keyed disable path (in the
+          # install step) writes the switch to 0, and so does this one: the
+          # switch is only ever on where the timer is enabled.
+          ssh $SSH_OPTS $TARGET "printf 'XDPSTATS_DATASET_PUBLISH=0\n' | sudo tee /etc/nhp-xdpstats-dataset >/dev/null; \
+                                 sudo systemctl disable --now xdpstats-publish.timer || true; \
+                                 rm -f $REMOTE_DIR/publisher.reviewed"
+          echo "dataset publishing is off: the switch is 0 and the timer is disabled (the publisher was never installed from this repo's secrets)."
 
       - name: Install the GeoLite2-City database from S3
         id: geoip_install

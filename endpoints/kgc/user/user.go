@@ -98,14 +98,18 @@ func (u *UserImpl) GenerateUserFullKey(kgcUserPartialKey *kgc.KGCUserPartialKey,
 // The calculation involves hashing user-specific information and applying elliptic curve operations.
 // Returns error if the input public key is invalid.
 func (u *UserImpl) CalculateFullPublicKey(declaredPbkBase64, userId string) (*big.Int, *big.Int, error) {
-	byteLen := u.Curve.Params().BitSize / 8
 	declaredPbk, err := base64.StdEncoding.DecodeString(declaredPbkBase64)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	declaredPbkX := new(big.Int).SetBytes(declaredPbk[:byteLen])
-	declaredPbkY := new(big.Int).SetBytes(declaredPbk[byteLen:])
+	declaredPbkX, declaredPbkY, err := kgc.DecodePair(declaredPbk, u.Params().P)
+	if err != nil {
+		return nil, nil, fmt.Errorf("invalid declared public key: %w", err)
+	}
+	if !u.Curve.IsOnCurve(declaredPbkX, declaredPbkY) {
+		return nil, nil, fmt.Errorf("invalid declared public key: not a point on the curve")
+	}
 
 	info := []byte{}
 	lenUserId := len(userId)
@@ -150,8 +154,7 @@ func (u *UserImpl) CalculateFullPublicKey(declaredPbkBase64, userId string) (*bi
 // The scaled key is added to declared public key and compared against the public key
 // generated from the full key's private key. Returns an error if verification fails.
 func (u *UserImpl) VerifyFullKey(fullKey *UserFullKey, userId string) error {
-	declaredUserPubBytes := fullKey.PubX.Bytes()
-	declaredUserPubBytes = append(declaredUserPubBytes, fullKey.PubY.Bytes()...)
+	declaredUserPubBytes := kgc.EncodePair(fullKey.PubX, fullKey.PubY, u.Params().P)
 
 	declaredPbkBase64 := base64.StdEncoding.EncodeToString(declaredUserPubBytes)
 
@@ -234,13 +237,8 @@ func (u *UserImpl) Verify(declaredPbkBase64, userId, message, sigBase64 string) 
 		return false
 	}
 
-	r := new(big.Int).SetBytes(sig[:len(sig)/2])
-	s := new(big.Int).SetBytes(sig[len(sig)/2:])
-
-	if r.Sign() <= 0 || r.Cmp(n) >= 0 {
-		return false
-	}
-	if s.Sign() <= 0 || s.Cmp(n) >= 0 {
+	r, s, err := kgc.DecodePair(sig, n)
+	if err != nil || r.Sign() == 0 || s.Sign() == 0 {
 		return false
 	}
 

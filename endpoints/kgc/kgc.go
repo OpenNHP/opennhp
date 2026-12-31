@@ -51,7 +51,7 @@ type KGCImpl struct {
 }
 
 func (k *KGCImpl) Params() *curve.CurveParams {
-	return k.Params()
+	return k.Curve.Params()
 }
 
 // GenerateMasterKey generates a new master key pair (private and public) for the KGC (Key Generation Center).
@@ -96,8 +96,7 @@ func (k *KGCImpl) GenerateMasterKey() error {
 	}
 
 	content = []byte(updateValueWithKey(string(content), "MasterPrivateKeyBase64", base64.StdEncoding.EncodeToString(ms.Bytes())))
-	pubKeyBytes := masterKey.PpubX.Bytes()
-	pubKeyBytes = append(pubKeyBytes, masterKey.PpubY.Bytes()...)
+	pubKeyBytes := EncodePair(masterKey.PpubX, masterKey.PpubY, k.Params().P)
 	content = []byte(updateValueWithKey(string(content), "MasterPublicKeyBase64", base64.StdEncoding.EncodeToString(pubKeyBytes)))
 
 	err = os.WriteFile(configFilePath, content, 0600) //nolint:gosec // G703: configFilePath is built from GetExeDirPath() joined with fixed literals, not user input
@@ -244,10 +243,25 @@ func NewKGCImplFromConfig() (*KGCImpl, error) {
 
 	if config.DefaultCipherScheme == 0 {
 		k := SM2.NewKGCImpl()
+		pubX, pubY, err := DecodePair(masterPublicKey, k.Params().P)
+		if err != nil {
+			return nil, fmt.Errorf("invalid MasterPublicKeyBase64: %w", err)
+		}
+		if !k.IsOnCurve(pubX, pubY) {
+			return nil, fmt.Errorf("invalid MasterPublicKeyBase64: not a point on the curve")
+		}
+		// A pair that does not match would issue user keys that never verify.
+		ms := new(big.Int).SetBytes(masterPrivateKey)
+		if ms.Sign() == 0 || ms.Cmp(k.Params().N) >= 0 {
+			return nil, fmt.Errorf("invalid MasterPrivateKeyBase64: value out of range")
+		}
+		if x, y := k.ScalarBaseMult(ms.Bytes()); x.Cmp(pubX) != 0 || y.Cmp(pubY) != 0 {
+			return nil, fmt.Errorf("MasterPublicKeyBase64 does not belong to MasterPrivateKeyBase64")
+		}
 		k.masterKey = &MasterKey{
-			Ms:    new(big.Int).SetBytes(masterPrivateKey),
-			PpubX: new(big.Int).SetBytes(masterPublicKey[0:32]),
-			PpubY: new(big.Int).SetBytes(masterPublicKey[32:]),
+			Ms:    ms,
+			PpubX: pubX,
+			PpubY: pubY,
 		}
 		return k, nil
 	} else {

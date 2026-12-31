@@ -4342,7 +4342,7 @@ jobs:
           # GitHub's host keys are the pinned ones the publisher uses on the
           # relay (never TOFU), and IdentitiesOnly=yes keeps the runner's own
           # credentials out of it. Nothing on the relay is touched by this.
-          PROBE_REF="_probe-${{ github.run_id }}-$$"
+          PROBE_REF="_probe-${GITHUB_RUN_ID}-$$"
           github_can_write() {
             local key_file="$1" out probe
             probe=$(mktemp -d)
@@ -4432,14 +4432,26 @@ jobs:
         if: steps.dataset_key.outputs.have_key == 'true'
         env:
           RELAY_IP: ${{ needs.configure.outputs.relay_public_ip }}
+          SERVER_PUBLIC_IP: ${{ needs.configure.outputs.server_public_ip }}
+          SERVER_PRIVATE_IP: ${{ needs.configure.outputs.server_private_ip }}
+          RELAY_PUBLIC_IP: ${{ needs.configure.outputs.relay_public_ip }}
+          RELAY_PRIVATE_IP: ${{ needs.configure.outputs.relay_private_ip }}
+          AC_PUBLIC_IP: ${{ needs.configure.outputs.ac_public_ip }}
+          AC_PRIVATE_IP: ${{ needs.configure.outputs.ac_private_ip }}
+          SUBNET_CIDR: ${{ needs.configure.outputs.subnet_cidr }}
           DATASET_PUBLISH: ${{ github.event.inputs.dataset_publish }}
           DATASET_PUBLISH_ENABLE: ${{ github.event.inputs.dataset_publish_enable }}
           DATASET_PRIVACY_SIGNOFF: ${{ github.event.inputs.dataset_privacy_signoff }}
         run: |
+          # This block is larger than GitHub Actions' 21000-character expression
+          # limit, so it must stay free of any dollar-brace template: one
+          # expression makes the whole scalar a template and breaks workflow
+          # parsing. New values belong in this step's env: above, read as
+          # shell variables.
           set -euo pipefail
           SSH_OPTS="-i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o BatchMode=yes"
-          TARGET="${{ env.DEPLOY_USER }}@$RELAY_IP"
-          REMOTE_DIR="/home/${{ env.DEPLOY_USER }}/xdpstats"
+          TARGET="$DEPLOY_USER@$RELAY_IP"
+          REMOTE_DIR="/home/$DEPLOY_USER/xdpstats"
 
           # The publisher is the only thing on the relay that pushes to a git
           # remote, and git is not in the base AMI.
@@ -4448,13 +4460,6 @@ jobs:
           # The deny list: our own addresses, hostnames and instance ids. The
           # exporter refuses to run with an empty list, and a rendered file that
           # is missing one of the current addresses would publish that address.
-          export SERVER_PUBLIC_IP='${{ needs.configure.outputs.server_public_ip }}'
-          export SERVER_PRIVATE_IP='${{ needs.configure.outputs.server_private_ip }}'
-          export RELAY_PUBLIC_IP='${{ needs.configure.outputs.relay_public_ip }}'
-          export RELAY_PRIVATE_IP='${{ needs.configure.outputs.relay_private_ip }}'
-          export AC_PUBLIC_IP='${{ needs.configure.outputs.ac_public_ip }}'
-          export AC_PRIVATE_IP='${{ needs.configure.outputs.ac_private_ip }}'
-          export SUBNET_CIDR='${{ needs.configure.outputs.subnet_cidr }}'
           envsubst '$SERVER_PUBLIC_IP $SERVER_PRIVATE_IP $RELAY_PUBLIC_IP $RELAY_PRIVATE_IP $AC_PUBLIC_IP $AC_PRIVATE_IP $SUBNET_CIDR' \
             < repo/deploy/config-templates/xdpstats/deny.txt > /tmp/deny.txt
 
@@ -4481,7 +4486,7 @@ jobs:
           # reporting it as accepted. A --dry-run push of a throwaway commit to
           # a ref that does not exist is refused for a read-only key and never
           # creates the ref.
-          PROBE_REF="_probe-${{ github.run_id }}-$$"
+          PROBE_REF="_probe-${GITHUB_RUN_ID}-$$"
           github_can_write() {
             local key_file="$1" out probe
             probe=$(mktemp -d)
@@ -4805,7 +4810,7 @@ jobs:
           echo "enabling the publisher timer; the day staged for review was $STAGED_DAY"
 
           ssh $SSH_OPTS $TARGET "umask 077; \
-            printf '%s recorded %s by deploy-demo-v2 run ${{ github.run_id }}\n' '$SIGNOFF' \
+            printf '%s recorded %s by deploy-demo-v2 run ${GITHUB_RUN_ID}\n' '$SIGNOFF' \
               \"\$(date -u +%Y-%m-%dT%H:%M:%SZ)\" > $REMOTE_DIR/publisher.privacy-approved"
           {
             echo "### nhp-dataset publisher"

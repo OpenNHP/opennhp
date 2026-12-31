@@ -1,6 +1,7 @@
 package server
 
 import (
+	"container/list"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -115,6 +116,11 @@ type UdpServer struct {
 	// also held by recvPacketRoutine for every incoming UDP packet).
 	relayConnCountMutex sync.Mutex
 	relayConnCount      map[string]int // indexed by relayAddr.String()
+
+	// relaySlotsByAddr picks what to evict when a relay is at the cap; see
+	// relay_slots.go. Protected by remoteConnectionMapMutex.
+	relaySlotsByAddr map[string]relaySlots // indexed by relayAddr.String()
+	relayEvictions   atomic.Int64
 
 	agentPeerMapMutex sync.Mutex
 	agentPeerMap      map[string]*core.UdpPeer // indexed by peer's public key base64 string
@@ -294,7 +300,13 @@ type UdpConn struct {
 	// dec, depending on the interleaving), drifting relayConnCount
 	// away from the true live-connection count and either tightening
 	// or relaxing MaxConnectionsPerRelay over time.
+	//
+	// evictRelaySlot sets it for the same reason: the new connection takes
+	// over the evicted one's slot.
 	replaced atomic.Bool
+
+	relaySlot *list.Element // place in relaySlotsByAddr; protected by remoteConnectionMapMutex
+	evicted   chan struct{} // closed by evictRelaySlot; nil for direct connections
 
 	perIPCounted bool // protected by remoteConnectionMapMutex
 	// timeoutMs/timeoutUpdate let authenticated promotion extend a direct
@@ -1148,6 +1160,7 @@ func (s *UdpServer) promoteControlConnection(connData *core.ConnectionData, kind
 		return false
 	}
 	s.releasePerIPCount(conn)
+	s.untrackRelaySlot(conn) // an AC or DB is never evicted
 	var timeout int
 	switch kind {
 	case controlConnectionAC:
@@ -1251,6 +1264,7 @@ func (s *UdpServer) connectionRoutine(conn *UdpConn) {
 			delete(s.remoteConnectionMap, mapKey)
 		}
 		s.releasePerIPCount(conn)
+		s.untrackRelaySlot(conn)
 		// ForceOverload (debug only) keeps Overload pinned ON for the
 		// lifetime of the process, so a quiet local demo can still
 		// exercise the cookie path. Honor it here — without this guard,
@@ -1283,6 +1297,10 @@ func (s *UdpServer) connectionRoutine(conn *UdpConn) {
 	for {
 		select {
 		case <-s.signals.stop:
+			return
+
+		case <-conn.evicted:
+			log.Debug("Connection routine: relay slot of %s yielded to another connection", conn.mapKey)
 			return
 
 		case _, ok := <-conn.ConnData.SetTimeoutSignal:
@@ -2066,7 +2084,7 @@ func (s *UdpServer) processACOperation(knkMsg *common.AgentKnockMsg, conn *ACCon
 	}
 
 	if artMsg.ErrCode != common.ErrSuccess.ErrorCode() {
-		log.Error("server-agent(%s@%s)-ac(%s#%d@%s)[processACOperation] response error: %+v", knkMsg.UserId, srcAddr.String(), conn.ACId, aopMd.TransactionId, acAddrStr, artMsg)
+		log.Error("server-agent(%s@%s)-ac(%s#%d@%s)[processACOperation] response error: %s %s", knkMsg.UserId, srcAddr.String(), conn.ACId, aopMd.TransactionId, acAddrStr, artMsg.ErrCode, artMsg.ErrMsg)
 		err = common.ErrACOperationFailed
 		return
 	}

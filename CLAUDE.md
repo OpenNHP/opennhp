@@ -964,6 +964,311 @@ known. RUNBOOK.md § "XDP attack stats site" has the full recovery flow
 including key rotation via `opennhp/demo` and a forced rebuild via
 `xdplog-report site -force`.
 
+#### XDP dataset publisher (OpenNHP/nhp-dataset)
+
+The site's homepage says the raw logs are archived in `OpenNHP/nhp-dataset`;
+this is what makes that true. A second unit on the relay —
+`xdpstats-publish.service` / `.timer` (`OnCalendar=*-*-* 01:10:00 UTC`,
+`Persistent=true`, i.e. after the collector's 00:20 tick) — takes every
+**completed UTC day** in the raw cache (`~/xdpstats/raw/server/*.log.gz`),
+sanitizes it and commits it to `data/opennhp/YYYY/MM/` as
+`YYYY-MM-DD.jsonl.gz` + `YYYY-MM-DD.manifest.json`. It is a separate unit on
+purpose: a publishing failure must not stop the site from being rebuilt.
+
+**`<day>.jsonl.gz` is JSON Lines — one JSON object per line, every value a
+string** (`{"time":"00:00:01","component":"nhp-server","event":"DROP",
+"REASON":"TCP_SYN_SCAN","SRC":"198.51.100.77","LEN":"60",…}`; `time`,
+`component` and `event` are the line's first three fields, every other key is
+one whitelisted `KEY=VALUE` token in the order the daemon wrote it, and the
+budget line's positional marker becomes `marker`). The name is fixed by
+nhp-dataset's v1.0 manifest schema (`files[0].name` must match
+`^\d{4}-\d{2}-\d{2}\.jsonl\.gz$`), so the content is what has to be JSON:
+an earlier build wrote plain space-separated log lines into a file called
+`.jsonl.gz`, which every consumer would read as JSON Lines and fail on. The
+encoder and the strict decoder are `encodeRecord` / `decodeRecord`
+(`export_record.go`); the decoder refuses a plain log line, a duplicate key, a
+non-string value, anything after the object, a missing field, an unknown tag
+and a `marker` anywhere but on a STAT budget record, and it is what both the
+independent second pass and the re-export path read a published file through.
+`record_unit` stays `log_line`, which is the schema's const and what its
+validator counts (non-blank lines). This is `sanitization v3`.
+
+**Full source addresses are published, and that needs a recorded decision.**
+This reverses the repository's default — the site masks addresses, `raw/` is
+0700 because it is the only place full addresses exist, and `facts/` is kept
+out of the web root because a hash of an IPv4 address is reversible — so
+`deploy-xdpstats` refuses to enable the timer for the first time unless the
+`dataset_privacy_signoff` input carries a reference (URL or issue/PR
+reference) to the maintainers' recorded decision to publish them; the
+reference is written to `~/xdpstats/publisher.privacy-approved` on the relay
+and to the run summary. A refusal leaves **both** switches off — the publish
+switch is written as `0` before the first gate and only turned on together
+with the timer (see *The switch is only ever on where the timer is enabled*
+below). A relay whose timer was enabled before the gate
+existed gets a `::warning::` instead — the deploy cannot retroactively gate
+it. The user-facing statement of what is published, the limits on reading an
+address (shared, reassigned, spoofed, not an attacker identity), and how to
+ask for removal is
+[nhp-dataset's PRIVACY.md](https://github.com/OpenNHP/nhp-dataset/blob/main/PRIVACY.md);
+retention is nhp-server 14 days / 256 MiB, the relay's raw cache 90 days, and
+a published day for as long as that repository exists, with removal affecting
+`HEAD` and future exports only (a history purge is a maintainer's manual
+`git filter-repo`). A masked or keyed-hash form was considered and not adopted:
+the dataset's own `PRIVACY.md` and `METHODOLOGY.md` state that cross-day
+correlation and attribution need the full address, and a masked value is not an
+address the exporter's value rules accept.
+
+**Why it is time-critical.** The raw cache is the only copy of the full source
+IPs anywhere, and `xdpstats-collect.sh` prunes it at 90 days while nhp-server
+itself keeps 14 days / 256 MiB. A day that is not published is a day that
+becomes unrecoverable.
+
+**A day is published only once its cached copy is known to be the whole day,
+not merely a day in the past.** The collector pulls hourly
+(`OnCalendar=*-*-* *:20:00`), so yesterday's cache file is normally the copy
+taken at 23:20 and only becomes final after the 00:20 run; when that run does
+not land — the server is mid-deploy, the SSH pull fails, the collector lost its
+lock — the 01:10 publisher run (or any hour, since the timer is
+`Persistent=true` and fires immediately on a catch-up or a first enable) would
+export a day missing its last ~40 minutes with a manifest that says
+`"coverage": "complete"`, because nothing in the log text shows a missing
+tail: `dayFlags` only sets `partial` for a restart or an exhausted budget. The
+dataset's history would keep that truncated version for ever, mislabelled,
+with the full day committed on top of it by a later run.
+
+- The collector therefore stamps every sidecar
+  (`raw/<source>/<prefix>-<day>.log.gz.meta`) with a third field, `verified_at`
+  — the UTC epoch second at which the cache was last **confirmed** to equal the
+  server's file: after a pull, and after a past day is found unchanged
+  (`write_meta` in `xdpstats-collect.sh`). The cache file's own mtime cannot
+  carry this: it is pinned to the remote log's last write, which is always
+  inside the day. **A pull's stamp is taken before that source's `list` call,
+  not when the transfer finishes**: it answers "what is the earliest moment
+  these bytes could have been read", so a pull of today's log that starts at
+  23:59:3x and is written at 00:00:0x is stamped with the day it started in
+  and cannot pass the finished-day gate. Stamping at completion was the bug —
+  the next hourly run usually repairs it (the remote is larger, so it
+  re-pulls), but when that run does not land the 01:10 publisher run commits a
+  truncated day as `complete`, permanently. The "cached, skip" path stamps the
+  moment of the confirmation and only ever applies to a day already in the
+  past.
+- `day_finality` (`xdpstats-publish.sh`) publishes a day from the raw cache
+  only when `verified_at` is at or after `<day+1>T00:00:00Z`; a past day's log
+  cannot grow any more, so that confirmation means the cache is the finished
+  day. A day without one — no sidecar, a sidecar from an older collector, a
+  verification from inside the day — is **skipped, not refused**: the reason
+  goes to `publish.log`, nothing is written to `publish.failed`, the run exits
+  0, and the next collector tick (or the deploy, which runs the collector once)
+  confirms it.
+- `--re-export <day>` from the raw cache passes the same gate (a per-day
+  refusal naming the reason). The fallback that re-sanitizes the *published*
+  file makes no claim about the cache and is not gated.
+- `--allow-unfinal` publishes such a day anyway, labelled `partial` through
+  the exporter's new `-incomplete` flag (`dayFlags`). It is a flag and not an
+  environment setting so it can never be inherited from
+  `/etc/nhp-xdpstats-dataset`. No new manifest flag value is introduced: the
+  schema is closed, so the vocabulary stays `partial` / `restart`.
+- A day published as `partial` by `--allow-unfinal` is upgraded to `complete`
+  by an ordinary run once the cache is confirmed, even though the bytes are
+  unchanged: the "already published" skip now compares the manifest's
+  `coverage` as well as the uncompressed sha256, so identical data cannot pin
+  a stale label.
+- `--stage-only` is not gated (it publishes nothing), but a staged day whose
+  cache is not known to be final is staged, and printed, as `partial`.
+- A cached day **older than the server's 14-day retention** can never be
+  confirmed again; it stays unpublished until `--allow-unfinal` is passed.
+
+**All sanitization is in Go, none in the shell script.**
+`xdplog-report export` (new subcommand, `endpoints/xdplog-report/export*.go`,
+standard library only) applies:
+
+- the component id (the host's own hostname, on every line) is replaced
+  unconditionally with the constant `nhp-server`;
+- the `DST=` token is removed from every event line — it is always this host's
+  own address;
+- a line whose `SRC` is one of **our own** addresses is dropped whole and
+  counted; same for an address on the **removals** list;
+- **every `[NHP-PASS]` event is dropped whole**, decided on the tag alone
+  before any other field is read, so no PASS reason can be added back by a
+  future build. The filter writes a PASS line for every knock-shaped datagram
+  on the knock port (`REASON=NHP_DEFAULT`, `NHP_RELAY` for a relayed one),
+  which includes the knocks of people who legitimately use the demo: they are
+  third parties, so neither deny list can tell them from anybody else, and
+  publishing their addresses and the times they knocked as attack telemetry —
+  in a repository whose git history keeps them after a removal — is not
+  something the dataset may do. `[NHP-STAT]` PASS aggregates carry counts only
+  and are still exported; a day published by an earlier build is redone with
+  `--re-export <day>`;
+- a budget line keeps only `EVENT_LOG_BUDGET_EXHAUSTED BYTES=<n>` — the free
+  text after it is not something the exporter has read;
+- a line with an unknown tag, an unknown key or a malformed value is counted,
+  and by default (`-strict`) **refuses the whole day**: an unrecognised field
+  in a future build may carry something nobody has looked at;
+- source addresses are otherwise kept **verbatim** (compressed and expanded
+  IPv6, IPv4-mapped, all of it).
+
+Then an **independent** second pass (`validateExported`) re-reads the file on
+disk with only the deny lists in hand: every line must be a JSON record this
+exporter could have written (`decodeRecord`), parse, carry the constant
+component id, hold no `DST`, hold no PASS event, hold only whitelisted keys
+with well-formed values, hold no own or removed address in any position, and
+match no `host:` / `re:` / address text rule — the text rules running over the
+*decoded* fields, so a hostname written as a JSON escape is still scanned. Any violation deletes the output,
+exits **3** and prints only the line number and the rule name — never the
+content. An empty deny list is refused outright.
+
+**The deny list** is `deploy/config-templates/xdpstats/deny.txt`, rendered by
+`deploy-xdpstats` with the six current host addresses plus the VPC subnet,
+`169.254.0.0/16`, `host:.opennhp.org`, an EC2 instance-id regex and an
+`ip-10-…ec2.internal` regex, and installed at `~/xdpstats/deny.txt`. The
+deploy gate refuses a render that is missing any current address or still has
+an unrendered variable. Historical addresses of replaced instances must be
+added by hand — the cache goes back 90 days.
+
+**Idempotency is the repository's HEAD, not a local state file.** A day is
+skipped when the sha256 of the *uncompressed* staged file equals that of the
+published one and its manifest exists, so a different gzip implementation
+cannot turn an identical day into a new commit. Pushes race the dataset's
+`aggregate-data` bot by design, so a rejected push is retried with
+`git pull --rebase` (3 attempts).
+
+**Removals are private to the relay, and never read out of the dataset
+repository.** The list is `XDPSTATS_DATASET_REMOVALS` (default
+`~/xdpstats/removals.txt`, 0600, outside the clone; one IP or CIDR per line, `#`
+comments). It used to default to `removals.txt` **inside `nhp-dataset`**, which
+published the requester's own address, permanently, in a repository whose
+history is never purged, labelled as someone who asked to be removed — more
+than the telemetry it was removing. The publisher now **refuses** a removals
+path inside the clone, and refuses to run at all while the clone's own
+`removals.txt` still carries entries (ignoring it would silently stop applying
+requests somebody made); a comment-only in-repo file is merely logged and
+ignored. **A list that exists but cannot be read stops the whole run** (and the
+`--staged-day` gate): passing the day to the exporter without `-removals`
+because the file is root-owned would publish the requester's address with
+neither the sanitizer nor the post-copy `-check` pass ever seeing the list, and
+every other privacy control here fails closed; a path that does not exist at
+all is still fine. That also takes the list out of the reach of anyone who can push to
+`nhp-dataset`'s unprotected `main`, where a `re:` rule or `0.0.0.0/0` would
+have been trusted input. A request is honoured for new exports immediately, and
+for a published day with `xdpstats-publish.sh --re-export <day>` — from the raw
+cache when it still has the day, otherwise from the published,
+already-sanitized JSON records (the sanitizer is idempotent, which is what
+makes that safe). **This is a HEAD-level removal**: git history keeps the old blob,
+exactly as `nhp-dataset`'s `PRIVACY.md` says, and a thorough purge is a
+maintainer's manual `git filter-repo`.
+
+**A routine deploy does not touch publishing.** `XDPSTATS_DATASET_PUBLISH` in
+`/etc/nhp-xdpstats-dataset` gates the run and the timer is a second switch, but
+the workflow's `dataset_publish` input now has three values: **`keep` (the
+default) leaves the relay's switch and timer exactly as they are**, `yes`
+installs and makes sure publishing is on, and **`disable` is the one way to
+stop it** (switch 0, timer disabled, review marker removed, relay's deploy key
+left untouched so a key check can never block the one way to stop publishing). Turning publishing
+off used to be the *default* behaviour of every deploy — both inputs defaulted
+to `no` and the job ran `systemctl disable --now` — with nothing to report it
+(`OnFailure` is deliberately unset), and turning it back on cost two more
+deploys because the first daily run had already wiped `export/`.
+`dataset_publish_enable` now only decides the **first** enable. `--stage-only`
+is the one mode that runs with publishing off: it sanitizes the most recent
+finished day, prints the manifest and the record count and commits nothing.
+
+**The switch is only ever on where the timer is enabled.** A
+`dataset_publish=yes` run does **not** write `XDPSTATS_DATASET_PUBLISH=1`
+during the install. On a relay with no reviewed first day it writes `0` and
+disables the timer *before the first gate*, and it writes `1` only in the two
+branches that enable the timer — the already-reviewed branch and the final
+enable after the key, sign-off and `--staged-day` gates — in the same remote
+command that runs `systemctl enable --now`, rolling the switch back to `0` if
+enabling fails. So a run that fails the sign-off check, and the ordinary
+stage-for-review run, both leave the relay with **both** switches off. The
+install used to write `1` as soon as `dataset_publish=yes`, before any gate,
+which left every one of those runs with only the disabled timer between it and
+publishing up to 90 days of full third-party source addresses on a manual
+`systemctl start xdpstats-publish.service`; a relay left in that state by such
+a run is repaired by the next `dataset_publish=yes` deploy. `--staged-day`
+answers before the script reads the switch, so Gate 3 works with the switch at
+`0`.
+
+**Staging a day never enables the timer, and the first-day review happens
+once.** A stage-for-review run leaves the publish switch at `0` as well as the
+timer disabled. The timer is `Persistent=true`, so on a host where it has never run it
+fires the moment it is enabled and publishes every completed day still in the
+raw cache (up to 90) — not only the day that was reviewed. So a deploy with
+`dataset_publish=yes` and `dataset_publish_enable=no` stages the most recent
+finished day into `~/xdpstats/export/<day>/`, prints **no sanitized line** (each
+carries a full third-party source address, and a workflow log is not a review
+channel) and leaves the timer disabled; a later deploy with
+`dataset_publish_enable=yes` refuses unless `xdpstats-publish.sh --staged-day`
+succeeds, which it does only when a previous run staged a day on this host and
+that file still validates against the current deny and removal lists. A normal
+publish run wipes `export/`, which retires the staged day — so the gate is real
+and an operator who has not looked at a staged day cannot enable the timer by
+accident. Once a day *has* been reviewed, `deploy-xdpstats` writes
+`~/xdpstats/publisher.reviewed`, and from then on `dataset_publish=yes` simply
+leaves the timer enabled: the gate is a one-time review, not a tax on every
+deploy. A relay found with the switch on and the timer enabled but no marker
+(a host enabled before the marker existed) is adopted rather than sent back
+through staging.
+
+**A refusal is per day.** When the exporter refuses one day, that day is not
+published, the refusal is named in `~/xdpstats/publish.failed`, and the run
+carries on with the days after it, exiting non-zero at the end: an old day with
+one unparseable line must not hold every newer, valid day hostage while they
+age towards the 90-day prune. Only an infrastructure failure (git, a missing
+binary or deny list) aborts the whole run.
+
+**Credentials.** A dedicated ed25519 deploy key
+(`nhp_dataset_deploy_private_key/_public_key` in `opennhp/demo`), write access
+to `nhp-dataset` and nothing else, 0600 on the relay, with GitHub's host keys
+pinned in `deploy/config-templates/xdpstats/github_known_hosts`
+(`StrictHostKeyChecking=yes`, never TOFU). It cannot produce a Verified
+commit signature, which `nhp-dataset`'s `CONTRIBUTING.md` asks for; the repo
+has no ruleset and `main` is unprotected.
+
+**The deploy key is checked against GitHub for write access on every install
+that has the switch on, and it is not part of `--regenerate`.** A dry-run push
+to a ref that does not exist runs for `dataset_publish=keep` too, and a key
+GitHub does not accept for writing **fails the job** (`git ls-remote` is not
+enough: `nhp-dataset` is public, so a deploy key registered without "Allow
+write" passes it and then fails every nightly push): a rotated key whose public half was never registered used to leave a
+green deploy and a relay that could not push, with `OnFailure` unset and the
+days ageing towards the 90-day prune. A keep run with the switch on also emits
+a `::warning::` when the last publish run failed
+(`~/xdpstats/publish.failed` or a failed `xdpstats-publish.service`).
+`regenerate_keys=yes` rotates the NHP, demoapp and stats-collector keys and
+leaves this one alone.
+
+**A rotation never replaces the key in use in the run that asks for it.**
+`rotate_dataset_key=yes` (`generate-nhp-keys.sh --rotate-dataset-key`) writes
+the new pair to `nhp_dataset_deploy_private_key_pending` /
+`nhp_dataset_deploy_public_key_pending` in `opennhp/demo` and leaves the
+active pair alone. The relay's `~/.ssh/nhp_dataset_key` is the last copy of a
+key GitHub accepts, and the rotation run used to overwrite the secret and then
+— in the same run — the relay, before anybody could register the new public
+half, so the old key no longer existed anywhere. `deploy-xdpstats` promotes the
+pending pair (into the active fields, removing the pending ones) **only after
+a dry-run push from the runner succeeds with it** (write access), and installs
+it then; a pending key that is not registered, or is registered without "Allow
+write", is a `::warning::` and nothing is promoted or installed. As a second
+guard, the install refuses to overwrite the relay's key when the relay already
+holds a *different* one and a dry-run push with the new one fails: the step goes red with the relay's key untouched and still working.
+
+**No manifest is signed.** `xdplog-report export` has `-sign-key` and
+nhp-dataset can verify a detached ed25519 signature, but nothing passes a
+signing key, none is installed on the relay and none is registered in
+nhp-dataset's `vendors/opennhp/signing-key.pub`, so every manifest is
+published with `"signature": null` (which the dataset accepts).
+`generate-nhp-keys.sh` no longer generates `nhp_dataset_signing_private_key`;
+an old value in `opennhp/demo` is left untouched, unused, and safe to delete.
+
+**Known limits, by design.** `[NHP-STAT]` aggregates still contain the packet
+counts of removed addresses (they cannot be subtracted from a total); the
+`partial` / `restart` flags come from the sanitized file, so a day is
+described by what is actually published; and a day's missing minutes (the
+filter is detached across every deploy, crash and reboot) are listed in
+`data/opennhp/COVERAGE.md`, which the publisher regenerates because the
+manifest schema is closed and cannot carry a missing-day list.
+
 ### `opennhp/demo` schema
 
 The secret is JSON; fields are added idempotently by scripts and workflows.
@@ -989,6 +1294,9 @@ run (triggered by the `deploy-demo-v2` workflow).
 | `ssh_host_keys` | `infra-demo` workflow on `apply` | CI `known_hosts` for strict host key checking |
 | `stats_collector_ssh_private_key` | `scripts/generate-nhp-keys.sh` (idempotent; ed25519 via `ssh-keygen -t ed25519 -N ""`) | relay host's `~/.ssh/stats_collector_key` (installed by `deploy-xdpstats`); used by `xdpstats-collect.sh` to pull from nhp-server |
 | `stats_collector_ssh_public_key` | same | nhp-server's `~ec2-user/.ssh/authorized_keys` (appended by `deploy-server` with `command=…/nhp-xdplog-export.sh`,no-*); verified to match the private half before install |
+| `nhp_dataset_deploy_private_key` | `scripts/generate-nhp-keys.sh` (idempotent; ed25519 via `ssh-keygen -t ed25519 -N ""`; **not** rotated by `--regenerate`, and `--rotate-dataset-key` does not overwrite it — it writes the `_pending` pair below) | relay host's `~/.ssh/nhp_dataset_key` (installed by `deploy-xdpstats`); pushes sanitized XDP logs to `OpenNHP/nhp-dataset` |
+| `nhp_dataset_deploy_public_key` | same | registered **by hand** on `OpenNHP/nhp-dataset` as a deploy key with write access (see `terraform/demo/RUNBOOK.md`); verified to match the private half before install, and verified against GitHub for **write access** (a dry-run push, not `git ls-remote`) on every install that has publishing on |
+| `nhp_dataset_deploy_private_key_pending` / `nhp_dataset_deploy_public_key_pending` | `scripts/generate-nhp-keys.sh --rotate-dataset-key` (the new pair; never touches the active fields) | **not** installed. `deploy-xdpstats` runs a dry-run push with it from the runner and, only if GitHub accepts it for writing, promotes it into the active fields and removes both pending fields; otherwise a `::warning::` and nothing changes |
 
 > Cluster 2 has been decommissioned. The corresponding fields
 > (`nhp_jsagent2_*`, `nhp_server2_*`, `nhp_ac2_*`) used to be listed here

@@ -839,12 +839,7 @@ func (a *UdpDevice) SendNHPDRG(server *core.UdpPeer, msg common.DRGMsg) bool {
 			log.Error("DB(%q#%d)[HandleDHPDRGMessage] failed to parse %s message: %v", common.TruncateDoIDForLog(drgMsg.DoId), serverPpd.SenderTrxId, core.HeaderTypeToString(serverPpd.HeaderType), err)
 			return false
 		}
-		dakMsgString, err := json.Marshal(dakMsg)
-		if err != nil {
-			log.Error("DB(%q) DAKMsg failed to parse message: %v", common.TruncateDoIDForLog(dakMsg.DoId), err)
-			return false
-		}
-		log.Info("SendNHPDRG result：%v", string(dakMsgString))
+		log.Info("SendNHPDRG response: DoId=%q errCode=%d", common.TruncateDoIDForLog(dakMsg.DoId), dakMsg.ErrCode)
 		if dakMsg.ErrCode != 0 {
 			log.Error("SendNHPDRG send failed, error: %s", dakMsg.ErrMsg)
 			return false

@@ -109,6 +109,13 @@ type Device struct {
 	packetToMsgQueue  chan *PacketData
 	msgToPacketQueue  chan *MsgData
 
+	// queueMu orders the channel closes in Stop() against sends from callers
+	// outside d.wg (e.g. connection routines owned by endpoints). Without it a
+	// Stop that runs concurrently with RecvPacketToMsg/SendMsgToPacket is a
+	// send-on-closed-channel data race: recover() keeps that from crashing the
+	// process, but the race detector still reports it.
+	queueMu sync.RWMutex
+
 	// recvReplayDedupeFn runs after peer/timestamp authentication and before
 	// body decryption. Endpoints can use this chokepoint to reject a response
 	// replay whether or not transaction correlation matched it.
@@ -244,9 +251,11 @@ func (d *Device) Start() {
 func (d *Device) Stop() {
 	close(d.signals.stop)
 	d.wg.Wait()
+	d.queueMu.Lock()
 	close(d.msgToPacketQueue)
 	close(d.packetToMsgQueue)
 	close(d.DecryptedMsgQueue)
+	d.queueMu.Unlock()
 }
 
 func (d *Device) PublicKeyBase64() string {
@@ -285,8 +294,11 @@ func (d *Device) msgToPacketRoutine(id int) {
 			// message encryption workflow: raw message -> encryption -> raw packet -> connection.SendQueue
 			func() {
 				msgType := HeaderTypeToString(md.HeaderType)
-				log.Debug("msgToPacketRoutine %d: encrypting [%s] raw message: %s", id, msgType, md.Message)
-				log.Evaluate("msgToPacketRoutine %d: encrypting [%s] raw message: %s", id, msgType, md.Message)
+				// Never log the message itself: it holds one-time codes, access
+				// tokens and user data. The same goes for the received one below,
+				// which can also be up to MaxDecompressedBodySize of anyone's text.
+				log.Debug("msgToPacketRoutine %d: encrypting [%s] raw message, %d bytes", id, msgType, len(md.Message))
+				log.Evaluate("msgToPacketRoutine %d: encrypting [%s] raw message, %d bytes", id, msgType, len(md.Message))
 
 				var mad *MsgAssemblerData
 				var err error
@@ -499,8 +511,8 @@ func (d *Device) packetToMsgRoutine(id int) {
 					return
 				}
 
-				log.Debug("packetToMsgRoutine: %d: complete decrypting [%s] message: %s", id, msgType, ppd.BodyMessage)
-				log.Evaluate("packetToMsgRoutine: %d: complete decrypting [%s] message: %s", id, msgType, ppd.BodyMessage)
+				log.Debug("packetToMsgRoutine: %d: complete decrypting [%s] message, %d bytes", id, msgType, len(ppd.BodyMessage))
+				log.Evaluate("packetToMsgRoutine: %d: complete decrypting [%s] message, %d bytes", id, msgType, len(ppd.BodyMessage))
 				log.Debug("packetToMsgRoutine: complete decrypting feedbackMsgCh:%d,headerType:%s", d.deviceType, HeaderTypeToString(ppd.HeaderType))
 				// deliver decrypted message to specific channel
 				if ppd.decryptedMsgCh != nil {
@@ -589,15 +601,17 @@ func (d *Device) SendMsgToPacket(md *MsgData) {
 	// Stop() closes msgToPacketQueue after only the device's own routines
 	// (d.wg) have exited. Callers of this method run in goroutines tracked by
 	// other wait groups — e.g. the agent's sendMessageRoutine (a.wg) — so one
-	// can still arrive here after the queue is closed during shutdown. A send on
-	// a closed channel panics even inside a select/default, which would abort
-	// the whole process (fatal in an embedded gomobile/cgo build). Recover turns
-	// that shutdown close race into a dropped message instead of a crash.
+	// can still arrive here after the queue is closed during shutdown. The
+	// read lock makes the send and the close mutually exclusive so the race
+	// detector stays quiet; the recover stays as a backstop for a queue closed
+	// without going through Stop() (e.g. tests that close the channel directly).
 	defer func() {
 		if r := recover(); r != nil {
 			log.Warning("SendMsgToPacket: dropped message after device stop: %v", r)
 		}
 	}()
+	d.queueMu.RLock()
+	defer d.queueMu.RUnlock()
 	select {
 	case d.msgToPacketQueue <- md:
 		// process encryption and send encrypted packet via connection
@@ -610,13 +624,15 @@ func (d *Device) SendMsgToPacket(md *MsgData) {
 func (d *Device) RecvPacketToMsg(pd *PacketData) {
 	// Same shutdown close race as SendMsgToPacket: packetToMsgQueue is closed in
 	// Stop() while packet receivers (tracked by conn/other wait groups, not
-	// d.wg) may still be running. Recover so a late send becomes a drop, not a
-	// panic.
+	// d.wg) may still be running. The read lock orders the send against the
+	// close; recover remains a backstop for queues closed outside Stop().
 	defer func() {
 		if r := recover(); r != nil {
 			log.Warning("RecvPacketToMsg: dropped message after device stop: %v", r)
 		}
 	}()
+	d.queueMu.RLock()
+	defer d.queueMu.RUnlock()
 	select {
 	case d.packetToMsgQueue <- pd:
 		// process decryption and deliver plain text message to DecryptedMessageCh

@@ -578,6 +578,99 @@ does not need it — bump `siteRenderVersion` instead.
 | `-history` | empty | Optional `history.json` snapshot: the fallback for the days the collector's cache no longer reaches, and the baseline its counters start from. A path that cannot be read is an error, not a fallback. See "History baseline" above. |
 | `-force` | `false` | Rebuild every day even if inputs are unchanged. Not needed to push a template change out: bumping `siteRenderVersion` does that. |
 
+### `export` subcommand: publishing a day to nhp-dataset
+
+`export` sanitizes one finished day's log for publication in
+`OpenNHP/nhp-dataset`, keeping the full source addresses and removing only our
+own infrastructure identifiers. It is what `deploy/scripts/xdpstats-publish.sh`
+calls on the relay; it is offline and standard-library only.
+
+```bash
+xdplog-report export \
+  -in ~/xdpstats/raw/server/nhp_server_xdp-2026-11-03.log.gz \
+  -day 2026-11-03 -out /tmp/stage \
+  -own ~/xdpstats/deny.txt -removals removals.txt
+
+# validate a staged file (and the manifest beside it) without producing anything
+xdplog-report export -check -in /tmp/stage/2026-11-03.jsonl.gz \
+  -day 2026-11-03 -own ~/xdpstats/deny.txt -removals removals.txt
+```
+
+It writes `<day>.jsonl.gz` (the sanitized records, gzipped deterministically)
+and `<day>.manifest.json` in the nhp-dataset v1.0 shape, and prints
+`sha256=… records=… flags=… coverage=… bytes=…` on stdout.
+
+**`<day>.jsonl.gz` is JSON Lines: one JSON object per line, every value a
+string.** The file name is fixed by the dataset's v1.0 manifest schema
+(`files[0].name` must match `^\d{4}-\d{2}-\d{2}\.jsonl\.gz$`), so the
+content is what has to be JSON, and a consumer that parses one object per line
+gets what the name says:
+
+```json
+{"time":"00:00:01","component":"nhp-server","event":"DROP","REASON":"TCP_SYN_SCAN","SRC":"198.51.100.77","LEN":"60","PROTO":"TCP","SPT":"44001","DPT":"443","RELAY":"0"}
+{"time":"00:02:00","component":"nhp-server","event":"STAT","marker":"EVENT_LOG_BUDGET_EXHAUSTED","BYTES":"67108864"}
+```
+
+`time`, `component` and `event` are the line's first three fields (`event` is
+the tag without the `[NHP-…]` wrapper); every other key is one whitelisted
+`KEY=VALUE` token, in the order the daemon wrote them, and the budget line's
+positional marker becomes `marker`. The counters stay strings because the
+value rules (enum, uint, secs, addr) are rules about text. `time` is the
+log's UTC clock; the day is the file name and the manifest's `date`. nhp-dataset
+v1.0 has no record-level schema (its example vendor's layout is documented as
+"a proposal, not a verified collector format"), so the keys here are the
+daemon's own `KEY=VALUE` names. The key order is the field order, so the same
+input always produces the same bytes. A file
+whose lines are not records this exporter could have written — a plain log
+line, a duplicate key, a non-string value, anything after the object — is
+refused by `-check`, so a non-JSON file can never be published under a
+`.jsonl.gz` name. The manifest keeps `record_unit: "log_line"`, which is the
+schema's const and what its validator counts (non-blank lines).
+
+What it does to a line: the component id becomes the constant `nhp-server`, the
+`DST=` token is removed, a line whose source address is one of our own (or is
+on the removals list) is dropped whole, a budget line keeps only
+`EVENT_LOG_BUDGET_EXHAUSTED BYTES=<n>`, and source addresses are otherwise
+kept verbatim. An unknown tag, key or value is counted and, under the default
+`-strict`, refuses the whole day.
+
+**No `[NHP-PASS]` event is ever exported.** The tag alone decides, before any
+other field is looked at, so no PASS reason can be added back by a future
+build. The server's filter writes a PASS line for every knock-shaped datagram
+on the knock port (`REASON=NHP_DEFAULT`, and `NHP_RELAY` for a relayed one),
+which includes the knocks of people who legitimately use the demo: they are
+third parties, so neither the own-address list nor the removals list can tell
+them from anybody else, and publishing their addresses and the times they
+knocked as attack telemetry — in a repository whose history keeps them after
+a removal — would be wrong. `[NHP-STAT]` PASS aggregates carry counts only and
+are still exported. A day published by an earlier build is redone with
+`xdpstats-publish.sh --re-export <day>`; the re-export reads the published
+JSON records when the raw cache no longer has the day, so the rules apply to
+them exactly as they do to a log line. The current rules are
+`sanitization v3` (v2 dropped PASS events; v3 made the published lines JSON
+objects).
+
+**`coverage` / `flags` come from the sanitized text, with one exception.**
+A restart or an exhausted event-log budget inside the file makes the day
+`partial` (flags `partial`, plus `restart` for a restart). What the records
+cannot show is a file that simply stops before the day does: a log copied
+while the daemon was still writing it looks exactly like a quiet last hour, so
+an export of such a copy would claim `complete`. A caller that knows its
+input is not known to be the whole day passes `-incomplete`, and the manifest
+is written as `partial` instead. The publisher uses it for a day whose raw
+cache was never confirmed against the server after the day ended
+(`xdpstats-publish.sh --allow-unfinal`). No new flag value is introduced: the
+manifest schema is closed and the vocabulary stays `partial` / `restart`.
+
+Before it exits it re-reads the file it just wrote, with only the deny lists,
+and refuses (exit code 3, output deleted, error names the line number and the
+rule but never the content) if a line is not a JSON record, if an own address,
+hostname, instance id or `DST` key survived anywhere, if a PASS event is
+present, or if a record no longer parses. The text rules (`host:`, `re:` and
+the address rules) run over the *decoded* fields, so a hostname written as a
+JSON escape is scanned as the text it decodes to. An empty deny list is
+refused outright.
+
 ### Tests
 
 ```bash

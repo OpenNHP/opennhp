@@ -698,7 +698,6 @@ func (s *UdpServer) HandleDHPDARMessage(ppd *core.PacketParserData) (err error) 
 	}
 
 	aakBytes, _ := json.Marshal(dsaMsg)
-	log.Debug("dagMsg:%s", (string)(aakBytes))
 	aakMd := &core.MsgData{
 		HeaderType:     core.NHP_DSA,
 		TransactionId:  transactionId,
@@ -803,7 +802,6 @@ func (s *UdpServer) HandleDHPDAVMessage(ppd *core.PacketParserData) (err error) 
 	}
 
 	aakBytes, _ := json.Marshal(dagMsg)
-	log.Debug("dagMsg:%s", (string)(aakBytes))
 	aakMd := &core.MsgData{
 		HeaderType:     core.NHP_DAG,
 		TransactionId:  transactionId,
@@ -1290,7 +1288,10 @@ func (s *UdpServer) HandleRelayForward(ppd *core.PacketParserData) error {
 	//   1. Detect a live or stale conn at connKey.
 	//   2. If stale, mark it replaced and delete it (slot transfers).
 	//   3. If absent, check the per-relay + global caps and insert a
-	//      fresh conn with an inc'd counter.
+	//      fresh conn with an inc'd counter. If relay connection exceeds
+	//      the per-relay cap, evict a most stale conn and transfer its slot
+	//      to current new connection, or connection will be dropped when
+	//      eviction fails.
 	//
 	// Previously each of these was its own short critical section, which
 	// let CR-defer slip in between stale-detect and counter-dec, causing
@@ -1310,12 +1311,14 @@ func (s *UdpServer) HandleRelayForward(ppd *core.PacketParserData) error {
 		// "slot has been transferred, don't dec" signal regardless of
 		// when it finally acquires the map mutex.
 		conn.replaced.Store(true)
+		s.untrackRelaySlot(conn)
 		delete(s.remoteConnectionMap, connKey)
 		found = false
 		transferred = true
 	}
 
 	if found {
+		s.touchRelaySlot(conn)
 		s.remoteConnectionMapMutex.Unlock()
 		atomic.StoreInt64(&conn.ConnData.LastLocalRecvTime, recvTime)
 	} else {
@@ -1345,6 +1348,11 @@ func (s *UdpServer) HandleRelayForward(ppd *core.PacketParserData) error {
 		}
 		if total > OverloadConnectionThreshold {
 			s.device.SetOverload(true)
+		}
+
+		// At the cap, take over the slot of an existing connection.
+		if !transferred && s.getRelayConnCount(relayAddrStr) >= MaxConnectionsPerRelay {
+			transferred = s.evictRelaySlot(relayAddrStr, keyForIP(realIP))
 		}
 
 		// Per-relay cap: if we're transferring a slot from a stale
@@ -1397,7 +1405,7 @@ func (s *UdpServer) HandleRelayForward(ppd *core.PacketParserData) error {
 		}
 		s.relayConnCountMutex.Unlock()
 
-		conn = &UdpConn{mapKey: connKey, timeoutUpdate: make(chan struct{}, 1)}
+		conn = &UdpConn{mapKey: connKey, timeoutUpdate: make(chan struct{}, 1), evicted: make(chan struct{})}
 		conn.timeoutMs.Store(DefaultAgentConnectionTimeoutMs)
 		conn.ConnData = &core.ConnectionData{
 			InitTime:           recvTime,
@@ -1417,6 +1425,7 @@ func (s *UdpServer) HandleRelayForward(ppd *core.PacketParserData) error {
 			StopSignal:           make(chan struct{}),
 		}
 		s.remoteConnectionMap[connKey] = conn
+		s.trackRelaySlot(conn)
 		s.remoteConnectionMapMutex.Unlock()
 
 		s.wg.Add(1)

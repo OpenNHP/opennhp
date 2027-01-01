@@ -256,8 +256,15 @@ a digest of the device locator, random operation ID and exact request
 reference, plus that reference and the original expiry. The AC checks
 that the reference is in the union of its device policies. It verifies
 the individual device binding at use. It records the grant in the
-issuer's journal entries before confirmation. The issuer can hold up to
-512 live grants. The AC has one trusted issuer.
+journal before confirmation. The AC has one trusted issuer. A separate
+counter for each device allows up to 512 live grants across all of that
+device's resources. Uses count separately. Grants and uses share the
+65,536-entry limit. At that limit, even valid uses must wait for capacity.
+A confirmation does not reserve capacity for a later use.
+
+The AC can still consume unexpired grants from the earlier single
+issuer budget. Keep its journal. Do not downgrade an active AC because
+the older build cannot recognize the new grant records.
 
 For a separate protected operation, use `use AGENT_DIR AC_PUBLIC IP:PORT
 RESOURCE OPERATION` (mode 4). Supply the 32 hexadecimal digits of the
@@ -302,10 +309,12 @@ op=$("$lab" request "$work/agent" "$work/server/public" 127.0.0.1:39474 demo) &&
    The controller prints `accepted` once for the grant and once for use.
 
 Each receiver requires the expected mode. A local receipt cannot
-confirm a grant. The gateway permits 16 concurrent AC requests. It
+confirm a grant. The gateway permits up to 16 concurrent AC requests
+across all devices and at most four per device. It
 drops excess traffic silently and waits up to 750 ms per AC reply.
 A denied or lost AC reply leaves the original request reserved. A
-timeout at either hop can leave an unused grant until expiry. There
+timeout at either hop can leave an unused grant until expiry. Even if
+only the agent times out, it has no confirmed operation ID. There
 are no automatic retries. The ACK and AC flows have no formal proof
 or independent cryptographic review.
 

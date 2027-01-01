@@ -46,10 +46,11 @@ func (s *server) run(address string) error {
 }
 
 type server struct {
-	check   verifier
-	shared  map[publicKey]*secret
-	history *journal
-	gateway *forwarder
+	check        verifier
+	shared       map[publicKey]*secret
+	history      *journal
+	gateway      *forwarder
+	grantBuckets map[[16]byte]locator
 }
 
 func (s *server) close() {
@@ -126,7 +127,7 @@ func (s *server) listen(sock *net.UDPConn, log io.Writer) error {
 			continue
 		}
 		v, verifiedOK := s.check.verify(buf[:n], time.Now().Unix())
-		if !verifiedOK {
+		if !verifiedOK || (s.gateway != nil && s.gateway.full(v.agent)) {
 			continue
 		}
 		now := time.Now().Unix()

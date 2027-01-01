@@ -97,14 +97,18 @@ func (j *journal) write(f *os.File, id replayID, expiry int64) error {
 	return err
 }
 
+func replayKey(owner locator, op [16]byte) (id replayID) {
+	copy(id[:16], owner[:])
+	copy(id[16:], op[:])
+	return id
+}
+
 // Call serially with a verified request. An I/O failure disables admission.
 func (j *journal) reserve(v verified, now int64) (bool, error) {
 	if j.failed != nil {
 		return false, j.failed
 	}
-	var id replayID
-	copy(id[:16], v.agent[:])
-	copy(id[16:], v.operation[:])
+	id := replayKey(v.agent, v.operation)
 	if !j.insert(id, now, v.expiry) {
 		return false, nil
 	}

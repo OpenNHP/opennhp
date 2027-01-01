@@ -1,0 +1,39 @@
+#!/bin/sh
+# Opt-in only. Build a reviewed, pinned source tree outside the Go module.
+set -eu
+src=${1:?usage: sh test-mike.sh /absolute/path/to/mike_c}
+rev=6057473e460165cc8721c05dc3fbbb73a009d147
+case "$(uname -s)" in
+    Darwin|Linux) ;;
+    *) echo "The UDP fixture requires macOS or Linux" >&2; exit 1 ;;
+esac
+export GIT_NO_REPLACE_OBJECTS=1
+if [ "$(git -C "$src" rev-parse HEAD)" != "$rev" ]; then
+    echo "Expected tensor-MIKE/mike_c at $rev" >&2
+    exit 1
+fi
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+git -C "$src" archive "$rev" > "$tmp/mike.tar"
+cd "$(dirname "$0")"
+mkdir "$tmp/mike"
+tar -xf "$tmp/mike.tar" -C "$tmp/mike"
+cp testdata/adapter.c "$tmp/mike/"
+cat >> "$tmp/mike/CMakeLists.txt" <<'END'
+
+add_library(pqknock SHARED adapter.c)
+target_link_libraries(pqknock PRIVATE mike_p566_77)
+END
+cmake -S "$tmp/mike" -B "$tmp/build" -DMIKE_PRIME_CHOICE=conservative \
+    -DMIKE_BUILD_TYPE=ref -DCMAKE_BUILD_TYPE=Release
+cmake --build "$tmp/build" -j 4 --target pqknock mike_test_scheme_p566_77
+"$tmp/build/test/mike_test_scheme_p566_77" --iterations=2 > "$tmp/selftest.log" || {
+    cat "$tmp/selftest.log" >&2
+    exit 1
+}
+grep 'All MIKE tests passed' "$tmp/selftest.log"
+
+export CGO_ENABLED=1
+export LIBRARY_PATH="$tmp/build${LIBRARY_PATH:+:$LIBRARY_PATH}"
+go vet -tags=pqmike .
+go test -run . -count=1 -race -tags=pqmike -ldflags="-r $tmp/build" -v .

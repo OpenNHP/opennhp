@@ -37,29 +37,39 @@ func endpoint(address string) (string, *net.UDPAddr, error) {
 
 // Knock sends one request and never waits for a response or retries.
 func Knock(dir, serverFile, address, resource string) error {
-	return requestMode(dir, serverFile, address, resource, silent)
+	_, err := requestMode(dir, serverFile, address, resource, silent)
+	return err
 }
 
 // KnockAck waits for confirmation of a local admission, with no retry.
 func KnockAck(dir, serverFile, address, resource string) error {
-	return requestMode(dir, serverFile, address, resource, receipt)
+	_, err := requestMode(dir, serverFile, address, resource, receipt)
+	return err
 }
 
-func requestMode(dir, serverFile, address, resource string, mode byte) error {
+// Request returns an operation ID only after the gateway confirms a grant.
+func Request(dir, serverFile, address, resource string) (string, error) {
+	return requestMode(dir, serverFile, address, resource, access)
+}
+
+func requestMode(dir, serverFile, address, resource string, mode byte) (string, error) {
 	if resource == "" {
-		return errors.New("expected resource")
+		return "", errors.New("expected resource")
 	}
 	link, err := openLink(dir, agentRole, serverFile, serverRole)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer link.clear()
 	cmd, ok := command(labRequest(link.from, resource), time.Now().Unix()+60)
 	if !ok {
-		return errors.New("invalid knock request")
+		return "", errors.New("invalid knock request")
 	}
 	cmd[3] = mode
-	return link.send(address, cmd, 2*time.Second)
+	if err = link.send(address, cmd, 2*time.Second); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(cmd[8:24]), nil
 }
 
 // A link holds the static result in process memory only.

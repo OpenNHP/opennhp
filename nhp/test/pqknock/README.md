@@ -254,7 +254,8 @@ printf '%s\n' 'agent/public demo' > "$work/ac-policy"
 Only the pinned issuer may submit a grant (mode 3). Each grant contains
 a digest of the device locator, random operation ID and exact request
 reference, plus that reference and the original expiry. The AC checks
-the reference against its own policy. It records the grant in the
+that the reference is in the union of its device policies. It verifies
+the individual device binding at use. It records the grant in the
 issuer's journal entries before confirmation. The issuer can hold up to
 512 live grants. The AC has one trusted issuer.
 
@@ -268,6 +269,45 @@ an encrypted confirmation. Neither step opens a firewall or proxies
 traffic. Use synchronized clocks. Restart with updated policy to revoke
 access. Keep the journal. Removing and re-adding a permission within the
 validity window can re-enable an unused grant.
+
+### Gateway and confirmed grant
+
+After starting the controller above, start this gateway in a second
+terminal. Give each listener its own key directory, journal and port.
+The issuer private file stays on the gateway. The gateway pins the AC.
+
+```sh
+"$lab" gateway "$work/server" "$work/policy" 127.0.0.1:39474 \
+  "$work/issuer" "$work/ac/public" 127.0.0.1:39473
+```
+
+After both readiness messages, run the agent in another terminal.
+
+```sh
+op=$("$lab" request "$work/agent" "$work/server/public" 127.0.0.1:39474 demo) &&
+  "$lab" use "$work/agent" "$work/ac/public" 127.0.0.1:39473 demo "$op"
+```
+
+1. The agent sends one 1,200-byte knock (mode 2). The gateway checks
+   device policy and persists the request before contacting the AC.
+2. The gateway sends a separate 1,200-byte grant to the AC. It keeps
+   the original expiry (60 seconds from agent creation of the request).
+   The AC checks issuer, policy and replay state, persists the grant
+   and sends an encrypted 68-byte ACK.
+3. Only after verifying the AC reply does the gateway send its own
+   68-byte ACK. The agent then prints the operation ID. The agent
+   trusts the gateway to report the AC decision.
+4. The separate `use` command requests one protected action directly
+   from the AC. It requires the original agent key and its own packet.
+   The controller prints `accepted` once for the grant and once for use.
+
+Each receiver requires the expected mode. A local receipt cannot
+confirm a grant. The gateway permits 16 concurrent AC requests. It
+drops excess traffic silently and waits up to 750 ms per AC reply.
+A denied or lost AC reply leaves the original request reserved. A
+timeout at either hop can leave an unused grant until expiry. There
+are no automatic retries. The ACK and AC flows have no formal proof
+or independent cryptographic review.
 
 ### Measured boundary for silent mode
 

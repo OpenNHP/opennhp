@@ -81,6 +81,7 @@ func TestControllerRequiresGrantAndDevice(t *testing.T) {
 	}
 	denied(phone, cmd)
 }
+
 func TestControllerRestart(t *testing.T) {
 	lab := labAC(t)
 	reopen := func() *server {
@@ -90,14 +91,16 @@ func TestControllerRestart(t *testing.T) {
 		}
 		return s
 	}
-	var use verified
-	for id, device := range lab.rules {
-		use.agent = id
-		for ref := range device.allowed {
-			use.resource = ref
-		}
-		break
+	phone, _, err := localKey(lab.phone, agentRole)
+	if err != nil {
+		t.Fatal(err)
 	}
+	clear(phone.private[:])
+	ref, ok := reference(labRequest(phone.public, "demo"))
+	if !ok {
+		t.Fatal("invalid phone request")
+	}
+	use := verified{agent: locate(phone.public), resource: ref}
 	use.operation[0] = 42
 	use.expiry = 1090
 	ac := reopen()
@@ -118,7 +121,7 @@ func TestControllerRestart(t *testing.T) {
 	}
 	ac = reopen()
 	defer ac.close()
-	if ok, err := ac.history.reserve(use, 1002); ok || err != nil {
+	if accepted, err = ac.history.reserve(use, 1002); accepted || err != nil {
 		t.Fatal("consumption lost on restart", err)
 	}
 }

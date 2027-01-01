@@ -81,10 +81,8 @@ func TestMIKEKnock(t *testing.T) {
 func loopback(t *testing.T, network string, p []byte) []byte {
 	t.Helper()
 	ip := net.IPv4(127, 0, 0, 1)
-
 	if network == "udp6" {
 		ip = net.IPv6loopback
-
 	}
 	dst, err := net.ListenUDP(network, &net.UDPAddr{IP: ip})
 	if err != nil {

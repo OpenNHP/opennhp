@@ -8,6 +8,10 @@ case "$out" in
     *) out="$PWD/$out" ;;
 esac
 rev=6057473e460165cc8721c05dc3fbbb73a009d147
+if [ -n "$out" ] && { [ -e "$out" ] || [ -L "$out" ] || [ ! -d "$(dirname "$out")" ]; }; then
+    echo "Choose a new output directory under an existing directory" >&2
+    exit 1
+fi
 case "$(uname -s)" in
     Darwin|Linux) ;;
     *) echo "The UDP fixture requires macOS or Linux" >&2; exit 1 ;;
@@ -60,7 +64,7 @@ export LIBRARY_PATH="$tmp/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
 go vet -tags=pqmike ./...
 go test -run . -count=1 -race -tags=pqmike -v ./...
 if [ -n "$out" ]; then
+    go build -tags=pqmike -o "$tmp/pqknock" ./cmd/pqknock
     mkdir -m 700 "$out"
-    cp "$tmp/mike/LICENSE" "$tmp/mike/NOTICE" "$out/"
-    go build -tags=pqmike -o "$out/pqknock" ./cmd/pqknock
+    cp "$tmp/mike/LICENSE" "$tmp/mike/NOTICE" "$tmp/pqknock" "$out/"
 fi

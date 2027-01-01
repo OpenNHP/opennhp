@@ -51,6 +51,16 @@ func Keygen(role, dir string) error {
 		return err
 	}
 	defer root.Close()
+	complete := false
+	defer func() {
+		if !complete {
+			// Remove only files created in our fresh directory. Never recurse.
+			for _, name := range []string{"private", "public", "journal"} {
+				_ = root.Remove(name)
+			}
+			_ = os.Remove(dir)
+		}
+	}()
 	if role == serverRole {
 		if err = root.WriteFile("journal", journalHeader(pair.public), 0600); err != nil {
 			return err
@@ -59,7 +69,11 @@ func Keygen(role, dir string) error {
 	if err = saveKey(root, role, "private", priv); err != nil {
 		return err
 	}
-	return saveKey(root, role, "public", pub)
+	if err = saveKey(root, role, "public", pub); err != nil {
+		return err
+	}
+	complete = true
+	return nil
 }
 
 // The checksum detects accidental damage and role mistakes. Authenticate

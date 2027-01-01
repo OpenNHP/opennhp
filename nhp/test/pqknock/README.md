@@ -39,7 +39,7 @@ base64 relay and arbitrary JSON knocks are outside the experiment.
 
 ## Packet checks
 
-The Go tests inject a random static secret to isolate the envelope from
+The default envelope tests inject a random static secret to isolate the envelope from
 the choice of non-interactive key exchange (NIKE). ML-KEM-768 protects the
 locator. Anyone with the recipient's public key can produce this layer.
 Only the inner tag depends on the sender and recipient's static secret.
@@ -48,7 +48,7 @@ the fresh ciphertext. Each layer uses HKDF-SHA-384 with a separate purpose
 and AES-256-GCM with a random nonce.
 
 The receiver checks the policy and expiry before reserving the authenticated
-operation ID. A newly encrypted retry has the same ID. A process-local set
+operation ID. A newly encrypted retry has the same ID. A process-local test set
 admits at most 64 operations per pinned agent. There is no eviction,
 restart protection, shared storage or failover. A real grant requires durable
 replay protection, revocation and authenticated access redemption. The
@@ -57,6 +57,25 @@ sender's address alone proves no identity.
 The early returns take different amounts of time. Measure leakage and bound
 the cost of unauthenticated work before considering a network service.
 Clearing local copies in Go does not guarantee erasure of keys in memory.
+
+## Replay across processes
+
+The packet verifier returns an agent locator, operation ID and expiry.
+Verification by itself cannot authorize a second effect. The in-memory
+test still checks simultaneous retries. A separate single-writer journal
+covers process restarts on macOS and Linux.
+
+Use one trusted local directory per server. The journal must exist and
+match the server public key. An exclusive file lock prevents concurrent
+writers using this file. An accepted operation consumes one of 4,096
+permanent slots. The server must sync the record before reporting success.
+Stop on storage failure. Rotate to a new server key and directory at the
+limit. Never erase the journal to reuse a key.
+
+Checksums detect partial records and accidental corruption. They cannot
+detect an older, intact snapshot or protect against local modification.
+Cloning the directory, restoring backups or sharing a key across replicas
+requires another replay design. This experiment has no distributed store.
 
 ## Optional MIKE and UDP test
 

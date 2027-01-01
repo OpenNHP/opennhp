@@ -36,8 +36,8 @@ func TestAdmission(t *testing.T) {
 	defer clear(ss[:])
 	id := locate(agent)
 	dir := map[locator]entry{id: {agent, request()}, locate(second): {second, request()}}
-	r := receiver{public: server, kem: newKEM(t), directory: dir,
-		derive: func(pk publicKey) (secret, bool) { return ss, pk == agent || pk == second }}
+	r := receiver{verifier: verifier{public: server, kem: newKEM(t), directory: dir,
+		derive: func(pk publicKey) (secret, bool) { return ss, pk == agent || pk == second }}}
 	ek := r.kem.EncapsulationKey()
 	cmd := newCommand(t, 1000)
 	p := seal(cmd, agent, server, ek, ss)
@@ -80,7 +80,7 @@ func TestAdmission(t *testing.T) {
 	reject("expired", seal(newCommand(t, 950), agent, server, ek, ss))
 	changed := cmd
 	changed[24] ^= 1
-	reject("resource outside policy", seal(changed, agent, server, ek, ss))
+	reject("request reference mismatch", seal(changed, agent, server, ek, ss))
 
 	derive := r.derive
 	r.derive = func(publicKey) (secret, bool) { return ss, false }

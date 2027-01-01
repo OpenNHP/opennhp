@@ -37,9 +37,17 @@ func endpoint(address string) (string, *net.UDPAddr, error) {
 
 // Knock sends one request and never waits for a response or retries.
 func Knock(dir, serverFile, address, resource string) error {
-	family, addr, err := endpoint(address)
-	if err != nil {
-		return err
+	return requestMode(dir, serverFile, address, resource, silent)
+}
+
+// KnockAck waits for confirmation of a local admission, with no retry.
+func KnockAck(dir, serverFile, address, resource string) error {
+	return requestMode(dir, serverFile, address, resource, receipt)
+}
+
+func requestMode(dir, serverFile, address, resource string, mode byte) error {
+	if resource == "" {
+		return errors.New("expected resource")
 	}
 	agent, _, err := localKey(dir, agentRole)
 	if err != nil {
@@ -65,7 +73,16 @@ func Knock(dir, serverFile, address, resource string) error {
 	if !ok {
 		return errors.New("invalid knock request")
 	}
-	p := seal(cmd, agent.public, peer, ek, ss)
+	cmd[3] = mode
+	p, answer := encapsulate(cmd, agent.public, peer, ek, ss)
+	return exchange(address, p, answer, 2*time.Second)
+}
+
+func exchange(address string, p []byte, answer *reply, timeout time.Duration) error {
+	family, addr, err := endpoint(address)
+	if err != nil {
+		return err
+	}
 	if len(p) != packetSize {
 		return errors.New("incorrect packet size")
 	}
@@ -77,6 +94,9 @@ func Knock(dir, serverFile, address, resource string) error {
 	if err = noFragment(sock, family); err != nil {
 		return err
 	}
+	if err = sock.SetDeadline(time.Now().Add(timeout)); err != nil {
+		return err
+	}
 	n, err := sock.Write(p)
 	if err != nil {
 		return err
@@ -84,7 +104,19 @@ func Knock(dir, serverFile, address, resource string) error {
 	if n != packetSize {
 		return errors.New("short UDP write")
 	}
-	return nil
+	if answer == nil {
+		return nil
+	}
+	var response [ackSize + 1]byte
+	for {
+		size, readErr := sock.Read(response[:])
+		if readErr != nil {
+			return readErr
+		}
+		if answer.confirms(response[:size], time.Now().Unix()) {
+			return nil
+		}
+	}
 }
 
 func noFragment(sock *net.UDPConn, family string) error {

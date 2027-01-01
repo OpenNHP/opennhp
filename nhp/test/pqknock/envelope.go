@@ -43,7 +43,7 @@ func aead(key, context []byte, purpose string) cipher.AEAD {
 	return gcm
 }
 
-func seal(cmd [commandSize]byte, agent, recipient publicKey, ek *mlkem.EncapsulationKey768, ss secret) []byte {
+func encapsulate(cmd [commandSize]byte, agent, recipient publicKey, ek *mlkem.EncapsulationKey768, ss secret) ([]byte, *reply) {
 	defer clear(ss[:]) // Local copy only.
 	es, ct := ek.Encapsulate()
 	defer clear(es)
@@ -52,7 +52,8 @@ func seal(cmd [commandSize]byte, agent, recipient publicKey, ek *mlkem.Encapsula
 	id := locate(agent)
 	inner := aead(ss[:], bound, "command").Seal(id[:], nil, cmd[:], bound)
 	outer := aead(es, context, "envelope").Seal(nil, nil, inner, ct)
-	return append(ct, outer...)
+	packet := append(ct, outer...)
+	return packet, newReply(cmd, ss[:], es, bound, packet)
 }
 
 type entry struct {
@@ -61,12 +62,14 @@ type entry struct {
 }
 
 type verifier struct {
+	mode      byte
 	public    publicKey
 	kem       *mlkem.DecapsulationKey768
 	directory map[locator]entry // immutable after setup
 	derive    func(publicKey) (secret, bool)
 }
 type verified struct {
+	reply     *reply
 	agent     locator
 	operation [16]byte
 	expiry    int64
@@ -109,9 +112,14 @@ func (r *verifier) verify(packet []byte, now int64) (verified, bool) {
 	defer clear(plain)
 	ref := [16]byte(plain[24:])
 	allowed, ok := peer.allowed[ref]
-	if !ok || !matches([commandSize]byte(plain), allowed, now) {
+	cmd := [commandSize]byte(plain)
+	if !ok || cmd[3] != r.mode {
+		return verified{}, false
+	}
+	cmd[3] = silent // Mode was checked separately, check the canonical operation.
+	if !matches(cmd, allowed, now) {
 		return verified{}, false
 	}
 
-	return verified{agent: id, operation: [16]byte(plain[8:24]), expiry: int64(binary.BigEndian.Uint32(plain[4:8])), resource: ref}, true
+	return verified{reply: newReply([commandSize]byte(plain), ss[:], es, bound, packet), agent: id, operation: [16]byte(plain[8:24]), expiry: int64(binary.BigEndian.Uint32(plain[4:8])), resource: ref}, true
 }

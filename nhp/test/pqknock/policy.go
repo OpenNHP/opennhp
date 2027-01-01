@@ -82,5 +82,14 @@ func ServePolicy(dir, path, address string) error {
 	if err != nil {
 		return err
 	}
-	return serve(dir, rules, address)
+	return serve(dir, rules, address, silent)
+}
+
+// ServeAck permits only authenticated receipt requests.
+func ServeAck(dir, path, address string) error {
+	rules, err := loadPolicy(path)
+	if err != nil {
+		return err
+	}
+	return serve(dir, rules, address, receipt)
 }

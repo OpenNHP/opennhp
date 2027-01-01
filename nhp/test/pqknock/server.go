@@ -18,10 +18,10 @@ func Serve(dir, agentFile, address, resource string) error {
 	if err := rules.add(agentFile, resource); err != nil {
 		return err
 	}
-	return serve(dir, rules, address)
+	return serve(dir, rules, address, silent)
 }
 
-func serve(dir string, rules policy, address string) error {
+func serve(dir string, rules policy, address string, mode byte) error {
 	family, addr, err := endpoint(address)
 	if err != nil {
 		return err
@@ -31,6 +31,7 @@ func serve(dir string, rules policy, address string) error {
 		return err
 	}
 	defer s.close()
+	s.check.mode = mode
 	sock, err := net.ListenUDP(family, addr)
 	if err != nil {
 		return err
@@ -93,13 +94,13 @@ func preparePolicy(dir string, rules policy) (*server, error) {
 	return s, nil
 }
 
-// The receive loop has no send path. Read an extra byte so that a longer
+// Read an extra byte so that a longer
 // datagram with a valid prefix can never pass the exact-length check.
 func (s *server) listen(sock *net.UDPConn, log io.Writer) error {
 	var buf [packetSize + 1]byte
 	disabled := false
 	for {
-		n, _, err := sock.ReadFromUDPAddrPort(buf[:])
+		n, src, err := sock.ReadFromUDPAddrPort(buf[:])
 		if err != nil {
 			return err
 		}
@@ -122,6 +123,11 @@ func (s *server) listen(sock *net.UDPConn, log io.Writer) error {
 			if _, err = fmt.Fprintln(log, "accepted"); err != nil {
 				disabled = true
 				fmt.Fprintln(os.Stderr, "admission disabled after local output failure:", err)
+				continue
+			}
+			if v.reply != nil && time.Now().Unix() < v.expiry {
+				// No retries, error datagrams or response before a durable decision.
+				_, _ = sock.WriteToUDPAddrPort(v.reply.seal(), src)
 			}
 		}
 	}

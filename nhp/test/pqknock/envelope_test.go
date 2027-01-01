@@ -1,6 +1,7 @@
 package pqknock
 
 import (
+	"crypto/mlkem"
 	"sync"
 
 	"github.com/OpenNHP/opennhp/nhp/common"
@@ -38,4 +39,9 @@ func (r *receiver) accept(packet []byte, now int64) bool {
 	}
 	seen[op] = true
 	return true
+}
+
+func seal(cmd [commandSize]byte, agent, recipient publicKey, ek *mlkem.EncapsulationKey768, ss secret) []byte {
+	p, _ := encapsulate(cmd, agent, recipient, ek, ss)
+	return p
 }

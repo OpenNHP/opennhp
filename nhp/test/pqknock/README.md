@@ -29,9 +29,8 @@ policy reference. The receiver checks the operation ID for replay.
 The agent and the server each know the user, device, organization, service
 and resource names. The server checks the reference against a local policy
 entry for the authenticated agent. A reference conveys no authority. It
-cannot replace policy checks. The fixture models a single candidate request
-per identity. A real index must reject ambiguous entries and apply current
-revocations. There is no new credential for an agent and server pair.
+cannot replace policy checks. The index rejects duplicate permissions and ambiguous
+locators. There is no new credential for an agent and server pair.
 
 Only fixed requests fit this model. Reject other message types and all
 dynamic evidence or user data, including explicitly supplied empty maps.
@@ -162,7 +161,7 @@ different resource should produce no new line. The agent cannot tell
 which request succeeded. For IPv6, replace both addresses with
 `'[::1]:39471'`. Use an unused port separate from v1.
 
-* The server derives one static secret from its pinned agent on startup.
+* The server derives one static secret per pinned device on startup.
   Only this process holds that cached result. It reads no public key from
   a packet. Each packet still costs one decapsulation if its length fits.
 * There is no UDP response, including after success. The server checks
@@ -181,6 +180,27 @@ which request succeeded. For IPv6, replace both addresses with
   rotation, use a new server directory and distribute the new public file
   over the trusted channel. The command has no automatic key discovery,
   downgrade or v1 fallback.
+
+### Multiple devices
+
+Use a trusted local file with one public file name and one resource per
+line, separated by whitespace. Paths are relative to the policy file.
+Only list resources each device may use. Blank lines are ignored.
+Each public file is the same one the device uses with other servers.
+
+```sh
+"$lab" keygen agent "$work/second"
+printf '%s\n' 'agent/public demo' 'agent/public files' 'second/public files' > "$work/policy"
+"$lab" serve-policy "$work/server" "$work/policy" 127.0.0.1:39471
+```
+
+Stop the single-device listener first. This policy lets both devices
+request files. Only the first can request demo. Each knock uses one
+lookup by device and one by request. The process loads up to 65,536
+lines at startup. Key agreement cost grows with the number of distinct
+devices. Edit the trusted file and restart to revoke or add devices.
+An invalid policy aborts startup. Protect the policy and its directory
+against replacement, including symbolic links.
 
 ### Measured boundary
 

@@ -35,7 +35,7 @@ func TestAdmission(t *testing.T) {
 	rand.Read(ss[:])
 	defer clear(ss[:])
 	id := locate(agent)
-	dir := map[locator]entry{id: {agent, request()}, locate(second): {second, request()}}
+	dir := map[locator]entry{id: {agent, permission(request())}, locate(second): {second, permission(request())}}
 	r := receiver{verifier: verifier{public: server, kem: newKEM(t), directory: dir,
 		derive: func(pk publicKey) (secret, bool) { return ss, pk == agent || pk == second }}}
 	ek := r.kem.EncapsulationKey()

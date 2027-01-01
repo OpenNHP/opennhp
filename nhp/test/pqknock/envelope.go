@@ -57,7 +57,7 @@ func seal(cmd [commandSize]byte, agent, recipient publicKey, ek *mlkem.Encapsula
 
 type entry struct {
 	key     publicKey
-	allowed common.AgentKnockMsg
+	allowed map[[16]byte]common.AgentKnockMsg
 }
 
 type verifier struct {
@@ -70,6 +70,7 @@ type verified struct {
 	agent     locator
 	operation [16]byte
 	expiry    int64
+	resource  [16]byte
 }
 
 // The caller must reserve the operation before any effect.
@@ -106,9 +107,11 @@ func (r *verifier) verify(packet []byte, now int64) (verified, bool) {
 		return verified{}, false
 	}
 	defer clear(plain)
-	if !matches([commandSize]byte(plain), peer.allowed, now) {
+	ref := [16]byte(plain[24:])
+	allowed, ok := peer.allowed[ref]
+	if !ok || !matches([commandSize]byte(plain), allowed, now) {
 		return verified{}, false
 	}
 
-	return verified{id, [16]byte(plain[8:24]), int64(binary.BigEndian.Uint32(plain[4:8]))}, true
+	return verified{agent: id, operation: [16]byte(plain[8:24]), expiry: int64(binary.BigEndian.Uint32(plain[4:8])), resource: ref}, true
 }

@@ -1,6 +1,15 @@
 package pqknock
 
-import "sync"
+import (
+	"sync"
+
+	"github.com/OpenNHP/opennhp/nhp/common"
+)
+
+func permission(m common.AgentKnockMsg) map[[16]byte]common.AgentKnockMsg {
+	ref, _ := reference(m)
+	return map[[16]byte]common.AgentKnockMsg{ref: m}
+}
 
 // Test-only replay state. A process boundary requires durable storage.
 type receiver struct {

@@ -1,7 +1,7 @@
 # Experimental one-packet knock
 
 This isolated experiment handles fixed, direct NHP_KNK requests. It has
-no production suite ID, negotiation, grant or response. See the
+no production suite ID, negotiation or firewall effect. See the
 [server instructions](#experimental-server) to run both processes. Never send this
 format to a v1 listener. It makes no claim of NIST compliance.
 
@@ -19,7 +19,7 @@ Budget for a single 1,200-byte UDP payload, excluding IP and UDP headers.
 | Inner AES-GCM nonce and tag | 28 |
 | Protected command | 40 |
 
-The command contains a lab version, operation and two reserved bytes,
+The command contains a lab version, operation, reserved byte and mode byte,
 a four-byte Unix expiry in seconds, a random 16-byte operation ID and a
 16-byte reference to the exact request. Integers use network byte order.
 The expiry range ends in 2106. The inner tag authenticates both the expiry
@@ -117,7 +117,7 @@ Each positive case sets and reads back the no-fragment option, sends one
 datagram and compares the received bytes. Negative decisions run in memory.
 
 Loopback cannot establish the path MTU or silence of an Internet endpoint.
-There is no ACK, access controller or firewall operation. No secret pool,
+The baseline test has no ACK or access controller. No secret pool,
 TLS or QUIC is required. MIKE remains experimental. A recipient can create
 the shared proof for its own pair. Compromise of both recipient private keys
 can expose past commands. This composition needs independent review.
@@ -175,7 +175,7 @@ which request succeeded. For IPv6, replace both addresses with
 * The server derives one static secret per pinned device on startup.
   Only this process holds that cached result. It reads no public key from
   a packet. Each packet still costs one decapsulation if its length fits.
-* There is no UDP response, including after success. The server checks
+* In the default modes there is no UDP response, including after success. The server checks
   the fixed policy and expiry, syncs the journal, then reports a local
   event. No ACK, relay, access controller, user authentication or grant
   is implemented. An event says nothing about source IP ownership.
@@ -210,6 +210,34 @@ lines at startup. Key agreement cost grows with the number of distinct
 devices. Edit the trusted file and restart to revoke or add devices.
 An invalid policy aborts startup. Protect the policy and its directory
 against replacement, including symbolic links.
+
+### Optional encrypted receipt
+
+Use an isolated address for the receipt listener. Both commands must
+select this mode. Start the service, then run the agent separately.
+
+```sh
+"$lab" serve-ack "$work/server" "$work/policy" 127.0.0.1:39472
+"$lab" knock-ack "$work/agent" "$work/server/public" 127.0.0.1:39472 demo
+```
+
+Mode 1 requests a confirmation of durable local admission only. Mode 0
+remains silent. A mode mismatch is rejected before reserving an operation.
+Both use a single 1,200-byte request. A valid, fresh and authorized request
+in mode 1 can receive one 68-byte UDP response. No errors or retries are
+sent. The agent waits up to two seconds on a connected socket. A timeout
+leaves the outcome unknown.
+
+The receipt echoes the exact 40-byte command under AES-256-GCM. A distinct
+HKDF purpose uses the fixed 32-byte static secret followed by the 32-byte
+fresh KEM secret. The context covers both identities, recipient KEM key
+and entire request packet. Check expiry and the exact command after
+decryption. A previous reply cannot confirm a newly encrypted request.
+This experimental construction is outside the original symbolic model.
+
+Silence applies to rejected requests. A valid first delivery can elicit
+a reply even if its source address has been spoofed. Never use return
+address alone for access. Keep the receipt service private.
 
 ### Measured boundary
 

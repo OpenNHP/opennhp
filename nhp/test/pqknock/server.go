@@ -49,9 +49,13 @@ type server struct {
 	check   verifier
 	shared  map[publicKey]*secret
 	history *journal
+	gateway *forwarder
 }
 
 func (s *server) close() {
+	if s.gateway != nil {
+		s.gateway.peer.clear()
+	}
 	for _, ss := range s.shared {
 		clear(ss[:])
 	}
@@ -105,6 +109,12 @@ func prepareRole(dir, role string, rules policy) (*server, error) {
 // Read an extra byte so that a longer
 // datagram with a valid prefix can never pass the exact-length check.
 func (s *server) listen(sock *net.UDPConn, log io.Writer) error {
+	if s.check.mode == access {
+		if s.gateway == nil {
+			return errors.New("missing controller")
+		}
+		defer s.gateway.work.Wait()
+	}
 	var buf [packetSize + 1]byte
 	disabled := false
 	for {
@@ -112,7 +122,7 @@ func (s *server) listen(sock *net.UDPConn, log io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if disabled {
+		if disabled || (s.gateway != nil && len(s.gateway.slots) == cap(s.gateway.slots)) {
 			continue
 		}
 		v, verifiedOK := s.check.verify(buf[:n], time.Now().Unix())
@@ -132,6 +142,10 @@ func (s *server) listen(sock *net.UDPConn, log io.Writer) error {
 		}
 		// A slow sync may consume an ID past expiry. Never report it as valid.
 		if accepted && time.Now().Unix() < v.expiry {
+			if s.check.mode == access {
+				s.gateway.forward(v, sock, src)
+				continue
+			}
 			if _, err = fmt.Fprintln(log, "accepted"); err != nil {
 				disabled = true
 				fmt.Fprintln(os.Stderr, "admission disabled after local output failure:", err)

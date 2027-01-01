@@ -7,10 +7,11 @@ import (
 )
 
 const (
-	issue   byte = 3
-	redeem  byte = 4
 	silent  byte = 0
 	receipt byte = 1
+	access  byte = 2
+	issue   byte = 3
+	redeem  byte = 4
 	ackSize      = commandSize + 12 + 16
 )
 

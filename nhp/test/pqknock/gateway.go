@@ -27,6 +27,7 @@ type forwarder struct {
 	peer    *link
 	address string
 	slots   chan struct{}
+	devices map[locator]chan struct{}
 	work    sync.WaitGroup
 }
 
@@ -44,16 +45,27 @@ func prepareGateway(dir string, rules policy, issuerDir, acFile, acAddress strin
 		return nil, err
 	}
 	s.check.mode = access
-	s.gateway = &forwarder{peer: peer, address: acAddress, slots: make(chan struct{}, 16)}
+	devices := make(map[locator]chan struct{}, len(rules))
+	for id := range rules {
+		devices[id] = make(chan struct{}, 4)
+	}
+	s.gateway = &forwarder{peer: peer, address: acAddress, slots: make(chan struct{}, 16), devices: devices}
 	return s, nil
+}
+
+func (f *forwarder) full(id locator) bool {
+	slots := f.devices[id]
+	return len(slots) == cap(slots)
 }
 
 // Only the listener adds work, after checking capacity and syncing the
 // request. Workers own their replies and never access the journal.
 func (f *forwarder) forward(v verified, sock *net.UDPConn, src netip.AddrPort) {
+	device := f.devices[v.agent]
+	device <- struct{}{}
 	f.slots <- struct{}{}
 	f.work.Go(func() {
-		defer func() { <-f.slots }()
+		defer func() { <-device; <-f.slots }()
 		cmd := v.reply.command // Copy the authenticated reference and original deadline.
 		cmd[3] = issue
 		id := grantID(v.agent, v.operation, v.resource)

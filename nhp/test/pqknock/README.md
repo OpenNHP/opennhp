@@ -309,10 +309,12 @@ op=$("$lab" request "$work/agent" "$work/server/public" 127.0.0.1:39474 demo) &&
    The controller prints `accepted` once for the grant and once for use.
 
 Each receiver requires the expected mode. A local receipt cannot
-confirm a grant. The gateway permits 16 concurrent AC requests. It
+confirm a grant. The gateway permits up to 16 concurrent AC requests
+across all devices and at most four per device. It
 drops excess traffic silently and waits up to 750 ms per AC reply.
 A denied or lost AC reply leaves the original request reserved. A
-timeout at either hop can leave an unused grant until expiry. There
+timeout at either hop can leave an unused grant until expiry. Even if
+only the agent times out, it has no confirmed operation ID. There
 are no automatic retries. The ACK and AC flows have no formal proof
 or independent cryptographic review.
 

@@ -127,7 +127,7 @@ func (s *server) listen(sock *net.UDPConn, log io.Writer) error {
 			continue
 		}
 		v, verifiedOK := s.check.verify(buf[:n], time.Now().Unix())
-		if !verifiedOK {
+		if !verifiedOK || (s.gateway != nil && s.gateway.full(v.agent)) {
 			continue
 		}
 		now := time.Now().Unix()

@@ -4,6 +4,7 @@ package pqknock
 
 import (
 	"bytes"
+	"fmt"
 	"net"
 	"testing"
 	"time"
@@ -30,17 +31,17 @@ func TestMIKEKnock(t *testing.T) {
 	var sites []*receiver
 	for range 2 {
 		server := generate(t)
-		sites = append(sites, &receiver{
+		sites = append(sites, &receiver{verifier: verifier{
 			public: server.public, kem: newKEM(t), directory: directory,
 			derive: func(pk publicKey) (secret, bool) { return server.exchange(pk) },
-		})
+		}})
 	}
 	if sites[0].public == sites[1].public {
 		t.Fatal("repeated server key")
 	}
 	for i, r := range sites {
 		for _, network := range []string{"udp4", "udp6"} {
-			t.Run(network, func(t *testing.T) {
+			t.Run(fmt.Sprintf("server%d/%s", i+1, network), func(t *testing.T) {
 				ss, ok := agent.exchange(r.public)
 				defer clear(ss[:])
 				if !ok {
@@ -63,10 +64,10 @@ func TestMIKEKnock(t *testing.T) {
 				// Even the right keys cannot authorize a different operation.
 				allowed := request()
 				allowed.HeaderType = core.NHP_RKN
-				wrongPolicy := receiver{
+				wrongPolicy := receiver{verifier: verifier{
 					public: r.public, kem: r.kem, derive: r.derive,
 					directory: map[locator]entry{id: {agent.public, allowed}},
-				}
+				}}
 				if wrongPolicy.accept(got, now) {
 					t.Fatal("admitted a knock under reknock-only policy")
 				}

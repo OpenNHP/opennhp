@@ -3,6 +3,7 @@
 package pqknock
 
 import (
+	"bytes"
 	"encoding/binary"
 	"os"
 	"testing"
@@ -59,6 +60,9 @@ func TestJournal(t *testing.T) {
 	if ok, e := j.reserve(v, 951); ok || e == nil {
 		t.Fatal("reported success after write failure")
 	}
+	if ok, e := j.reserve(verified{}, 951); ok || e == nil {
+		t.Fatal("storage failure did not stop further admissions")
+	}
 	j = open()
 	for i := range journalLimit - 2 {
 		var id replayID
@@ -79,6 +83,23 @@ func TestJournal(t *testing.T) {
 		}
 		refuse(key)
 	}
+	header := journalHeader(key)
+	records := append(raw, raw[len(header):]...)
+	if err = root.WriteFile("journal", records, 0600); err != nil {
+		t.Fatal(err)
+	}
+	refuse(key)
+	oversized := bytes.NewBuffer(bytes.Clone(header))
+	for i := range journalLimit + 1 {
+		var id replayID
+		binary.BigEndian.PutUint32(id[:], uint32(i))
+		oversized.Write(id[:])
+		oversized.Write(digest(header, id[:]))
+	}
+	if err = root.WriteFile("journal", oversized.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	refuse(key)
 	raw[len(raw)-1] ^= 1
 	if err = root.WriteFile("journal", raw, 0600); err != nil {
 		t.Fatal(err)

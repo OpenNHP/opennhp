@@ -17,6 +17,7 @@ type replayID [32]byte
 
 // One local writer, one trusted server directory, no automatic eviction.
 type journal struct {
+	failed error
 	file   *os.File
 	header []byte
 	seen   map[replayID]bool
@@ -67,12 +68,15 @@ func (j *journal) load() error {
 	}
 }
 
-// Call serially. Stop serving on any error. Record before reporting acceptance.
+// Call serially with the result of verifier.verify. Record before reporting acceptance.
 func (j *journal) reserve(v verified, now int64) (bool, error) {
+	if j.failed != nil {
+		return false, j.failed
+	}
 	var id replayID
 	copy(id[:16], v.agent[:])
 	copy(id[16:], v.operation[:])
-	if v.expiry <= now || j.seen[id] {
+	if now < 0 || v.expiry <= now || v.expiry-now > lifetime || j.seen[id] {
 		return false, nil
 	}
 	if len(j.seen) >= journalLimit {
@@ -80,9 +84,11 @@ func (j *journal) reserve(v verified, now int64) (bool, error) {
 	}
 	record := append(id[:], digest(j.header, id[:])...)
 	if _, err := j.file.Write(record); err != nil {
+		j.failed = err
 		return false, err
 	}
 	if err := j.file.Sync(); err != nil {
+		j.failed = err
 		return false, err
 	}
 	j.seen[id] = true

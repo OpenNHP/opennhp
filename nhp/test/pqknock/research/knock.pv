@@ -1,0 +1,52 @@
+(* Symbolic confirmation of a direct knock before replay processing.
+   Static keys are independently generated. Directories are authentic.
+   The public network and a third recipient are untrusted. *)
+free net: channel.
+type sk.
+type pk.
+type coins.
+fun pub(sk): pk.
+fun static(sk, pk): bitstring.
+equation forall a: sk, b: sk; static(a, pub(b)) = static(b, pub(a)).
+
+(* Any process can encapsulate to any public key. *)
+fun encap(pk, coins): bitstring.
+fun shared(pk, coins): bitstring.
+reduc forall x:sk, r:coins; decap(encap(pub(x),r),x) = shared(pub(x),r).
+
+fun handle(pk): bitstring.
+fun outer(bitstring,pk,bitstring): bitstring.
+fun inner(bitstring,pk,pk,pk,bitstring): bitstring.
+fun seal(bitstring,bitstring,coins): bitstring.
+reduc forall m:bitstring,k:bitstring,n:coins; openSeal(seal(m,k,n),k) = m.
+
+event sent(pk,pk,pk,bitstring,bitstring).
+event verified(pk,pk,pk,bitstring,bitstring).
+query a:pk,b:pk,e:pk,c:bitstring,m:bitstring;
+ event(verified(a,b,e,c,m)) ==> event(sent(a,b,e,c,m)).
+free protected: bitstring [private].
+query attacker(protected).
+
+let agent(a:sk,b:pk,e:pk,payload:bitstring) =
+ new r:coins; new n:coins; new v:coins; new op:bitstring;
+ let c = encap(e,r) in
+ let message = (op,payload) in
+ let box = seal(message,inner(static(a,b),pub(a),b,e,c),n) in
+ event sent(pub(a),b,e,c,message);
+ out(net,(c,seal((handle(pub(a)),box),outer(shared(e,r),e,c),v))).
+
+let server(a:pk,b:sk,e:sk) =
+ in(net,(c:bitstring,packet:bitstring));
+ let (id:bitstring,box:bitstring) = openSeal(packet,outer(decap(c,e),pub(e),c)) in
+ if id = handle(a) then
+ let message = openSeal(box,inner(static(b,a),a,pub(b),pub(e),c)) in
+ event verified(a,pub(b),pub(e),c,message).
+
+process
+ new a:sk; new b:sk; new e:sk; new d:sk; new f:sk;
+ new third:sk; new g:sk;
+ out(net,(pub(a),pub(b),pub(e),pub(d),pub(f),third,g));
+ ((!agent(a,pub(b),pub(e),protected)) |
+  (!agent(a,pub(d),pub(f),protected)) |
+  (!agent(a,pub(third),pub(g),handle(pub(a)))) |
+  (!server(pub(a),b,e)) | (!server(pub(a),d,f)))

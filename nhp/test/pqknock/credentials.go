@@ -15,14 +15,16 @@ import (
 )
 
 const (
+	issuerRole = "issuer"
+	acRole     = "ac"
 	agentRole  = "agent"
 	serverRole = "server"
 )
 
 // Keygen creates a new lab directory. Never replace a key or reset a journal.
 func Keygen(role, dir string) error {
-	if role != agentRole && role != serverRole {
-		return errors.New("expected agent or server")
+	if role != agentRole && role != serverRole && role != issuerRole && role != acRole {
+		return errors.New("expected agent, server, issuer or ac")
 	}
 	var pair mikePair
 	defer clear(pair.private[:])
@@ -32,7 +34,7 @@ func Keygen(role, dir string) error {
 	pub := pair.public[:]
 	priv := append(pair.public[:], pair.private[:]...)
 	defer clear(priv)
-	if role == serverRole {
+	if role == serverRole || role == acRole {
 		kem, err := mlkem.GenerateKey768()
 		if err != nil {
 			return err
@@ -61,7 +63,7 @@ func Keygen(role, dir string) error {
 			_ = os.Remove(dir)
 		}
 	}()
-	if role == serverRole {
+	if role == serverRole || role == acRole {
 		if err = root.WriteFile("journal", journalHeader(pair.public), 0600); err != nil {
 			return err
 		}
@@ -108,7 +110,7 @@ func readKey(path, role, name string, size int) ([]byte, error) {
 func localKey(dir, role string) (*mikePair, *mlkem.DecapsulationKey768, error) {
 	p := new(mikePair)
 	size := len(p.public) + len(p.private)
-	if role == serverRole {
+	if role == serverRole || role == acRole {
 		size += mlkem.SeedSize
 	}
 	raw, err := readKey(filepath.Join(dir, "private"), role, "private", size)
@@ -117,7 +119,7 @@ func localKey(dir, role string) (*mikePair, *mlkem.DecapsulationKey768, error) {
 	}
 	defer clear(raw)
 	var kem *mlkem.DecapsulationKey768
-	if role == serverRole {
+	if role == serverRole || role == acRole {
 		kem, err = mlkem.NewDecapsulationKey768(raw[size-mlkem.SeedSize:])
 		if err != nil {
 			return nil, nil, err

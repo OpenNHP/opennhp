@@ -35,6 +35,13 @@ func TestSeparatePermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	alias := filepath.Join(root, "link")
+	if err = os.Symlink(filepath.Join(root, "policy"), alias); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = loadPolicy(alias); err == nil {
+		t.Fatal("followed policy symlink")
+	}
 	s, err := preparePolicy(site, rules)
 	if err != nil {
 		t.Fatal(err)

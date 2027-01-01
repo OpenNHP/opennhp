@@ -12,7 +12,7 @@ import (
 
 const (
 	commandSize     = 40
-	versionAndKnock = 0x02010000 // lab version 2, knock, zero reserved bits
+	versionAndKnock = 0x02010000 // lab version 2, knock, reserved zero, mode 0
 	lifetime        = 120        // seconds
 )
 

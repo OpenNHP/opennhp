@@ -75,10 +75,10 @@ Existing agent keys still work. Never reset a journal to reuse a key.
 Up to 512 live operations per device and 65,536 total are admitted. A
 full budget silently rejects new operations until capacity returns. The
 server expires records by second. A backward clock step stalls admission
-until the clock catches up to the recorded time. After 131,072 records
+until the clock catches up to the last persisted acceptance time. After 131,072 records
 the next admission rewrites only live entries, including that operation.
 The writer locks and syncs the new file, atomically renames it and syncs
-the directory. A crash may leave an unused journal.next file. The
+the directory. A crash may leave an unused `journal.next.*` file. The
 listener remains single-writer. A sync per accepted packet and occasional
 compaction limit throughput. The limits are capacity bounds, not measured
 rates.
@@ -177,8 +177,7 @@ which request succeeded. For IPv6, replace both addresses with
   a packet. Each packet still costs one decapsulation if its length fits.
 * In the default modes there is no UDP response, including after success. The server checks
   the fixed policy and expiry, syncs the journal, then reports a local
-  event. No ACK, relay, access controller, user authentication or grant
-  is implemented. An event says nothing about source IP ownership.
+  event. These modes have no ACK or grant. An event says nothing about source IP ownership.
 * On a journal write or sync error the listener stays bound and discards
   packets. Check stderr locally. A torn record requires fresh server keys. A socket read error ends
   the process. An exit or restart can expose a closed port through ICMP.
@@ -239,7 +238,38 @@ Silence applies to rejected requests. A valid first delivery can elicit
 a reply even if its source address has been spoofed. Never use return
 address alone for access. Keep the receipt service private.
 
-### Measured boundary
+### Experimental access controller
+
+Use separate directories for the controller (AC) and its trusted grant
+issuer. Transfer only public files over a trusted channel. Keep an
+independent device policy on the AC. The example uses local paths.
+
+```sh
+"$lab" keygen ac "$work/ac"
+"$lab" keygen issuer "$work/issuer"
+printf '%s\n' 'agent/public demo' > "$work/ac-policy"
+"$lab" controller "$work/ac" "$work/issuer/public" "$work/ac-policy" 127.0.0.1:39473
+```
+
+Only the pinned issuer may submit a grant (mode 3). Each grant contains
+a digest of the device locator, random operation ID and exact request
+reference, plus that reference and the original expiry. The AC checks
+the reference against its own policy. It records the grant in the
+issuer's journal entries before confirmation. The issuer can hold up to
+512 live grants. The AC has one trusted issuer.
+
+For a separate protected operation, use `use AGENT_DIR AC_PUBLIC IP:PORT
+RESOURCE OPERATION` (mode 4). Supply the 32 hexadecimal digits of the
+original operation ID. This ID alone gives no access. The AC verifies
+the device key and resource again, reconstructs the grant ID and checks
+its expiry. It persists a separate device entry through grant expiry to
+prevent reuse. A successful use generates a local admission event and
+an encrypted confirmation. Neither step opens a firewall or proxies
+traffic. Use synchronized clocks. Restart with updated policy to revoke
+access. Keep the journal. Removing and re-adding a permission within the
+validity window can re-enable an unused grant.
+
+### Measured boundary for silent mode
 
 Two isolated Linux Docker bridges on one ARM64 host each used an MTU of
 1,280. One agent process per request used the same key directory across

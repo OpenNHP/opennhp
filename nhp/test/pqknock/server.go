@@ -22,16 +22,20 @@ func Serve(dir, agentFile, address, resource string) error {
 }
 
 func serve(dir string, rules policy, address string, mode byte) error {
-	family, addr, err := endpoint(address)
-	if err != nil {
-		return err
-	}
 	s, err := preparePolicy(dir, rules)
 	if err != nil {
 		return err
 	}
 	defer s.close()
 	s.check.mode = mode
+	return s.run(address)
+}
+
+func (s *server) run(address string) error {
+	family, addr, err := endpoint(address)
+	if err != nil {
+		return err
+	}
 	sock, err := net.ListenUDP(family, addr)
 	if err != nil {
 		return err
@@ -55,10 +59,14 @@ func (s *server) close() {
 }
 
 func preparePolicy(dir string, rules policy) (*server, error) {
+	return prepareRole(dir, serverRole, rules)
+}
+
+func prepareRole(dir, role string, rules policy) (*server, error) {
 	if len(rules) == 0 {
 		return nil, errors.New("empty policy")
 	}
-	self, kem, err := localKey(dir, serverRole)
+	self, kem, err := localKey(dir, role)
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +119,11 @@ func (s *server) listen(sock *net.UDPConn, log io.Writer) error {
 		if !verifiedOK {
 			continue
 		}
-		accepted, err := s.history.reserve(v, time.Now().Unix())
+		now := time.Now().Unix()
+		if s.check.issuer != nil && !s.permitted(&v, now) {
+			continue
+		}
+		accepted, err := s.history.reserve(v, now)
 		if err != nil {
 			// Keep the port bound. Closing it could produce ICMP errors.
 			disabled = true

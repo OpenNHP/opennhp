@@ -5,6 +5,7 @@ package pqknock
 import (
 	"bytes"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -103,6 +104,7 @@ func TestSilentServer(t *testing.T) {
 		}()
 	}
 }
+
 func TestReplacePin(t *testing.T) {
 	dir := t.TempDir()
 	old, next, site := filepath.Join(dir, "old"), filepath.Join(dir, "next"), filepath.Join(dir, "site")
@@ -140,5 +142,44 @@ func TestReplacePin(t *testing.T) {
 			}
 		}
 		s.close()
+	}
+}
+
+type failedOutput struct{}
+
+func (failedOutput) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestOutputFailureDisablesAdmission(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "agent"), filepath.Join(dir, "server")
+	if err := Keygen(agentRole, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := Keygen(serverRole, b); err != nil {
+		t.Fatal(err)
+	}
+	s, err := prepare(b, filepath.Join(a, "public"), "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	dst, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Close()
+	for range 2 {
+		if err = Knock(a, filepath.Join(b, "public"), dst.LocalAddr().String(), "demo"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = dst.SetReadDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.listen(dst, failedOutput{}); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("listener stopped: %v", err)
+	}
+	if len(s.history.seen) != 1 || s.history.failed != nil {
+		t.Fatal("expected exactly one durable reservation after local output failed")
 	}
 }

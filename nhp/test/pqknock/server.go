@@ -112,6 +112,7 @@ func (s *server) listen(sock *net.UDPConn, log io.Writer) error {
 			fmt.Fprintln(os.Stderr, "admission disabled until restart:", err)
 			continue
 		}
+		// A slow sync may consume an ID past expiry. Never report it as valid.
 		if accepted && time.Now().Unix() < v.expiry {
 			if _, err = fmt.Fprintln(log, "accepted"); err != nil {
 				disabled = true

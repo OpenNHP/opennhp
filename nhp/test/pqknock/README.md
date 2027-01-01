@@ -70,7 +70,7 @@ Use one trusted local directory per server. The journal must exist and
 match the server public key. An exclusive file lock prevents concurrent
 writers using this file. An accepted operation consumes one of 4,096
 permanent slots. The server must sync the record before reporting success.
-Stop on storage failure. Rotate to a new server key and directory at the
+Stop admission on storage failure. Rotate to a new server key and directory at the
 limit. Never erase the journal to reuse a key.
 
 Checksums detect partial records and accidental corruption. They cannot
@@ -170,8 +170,10 @@ which request succeeded. For IPv6, replace both addresses with
   event. No ACK, relay, access controller, user authentication or grant
   is implemented. An event says nothing about source IP ownership.
 * On a journal write or sync error the listener stays bound and discards
-  packets. Check stderr locally. A full journal requires fresh server keys.
-  A process exit or restart can expose a closed port through ICMP.
+  packets. Check stderr locally. All 4,096 records are shared across the lifetime
+  of the server key, including after an agent pin change. A full journal
+  or torn record requires fresh server keys. A socket read error ends
+  the process. An exit or restart can expose a closed port through ICMP.
   Use network controls to suppress unwanted replies throughout the host
   lifecycle. Check this separately on each network.
 * To revoke the agent, stop the lab process and restart with a replacement

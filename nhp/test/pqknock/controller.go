@@ -39,12 +39,17 @@ func controller(dir, issuerFile string, rules policy) (*server, error) {
 	// Only this issuer can commit grants, and only for resources that
 	// independently resolve to an authorized device on this controller.
 	allowed := make(map[[16]byte]common.AgentKnockMsg)
-	for _, device := range rules {
+	buckets := make(map[[16]byte]locator)
+	for owner, device := range rules {
+		// One issuance budget per device across all of its resources. Keep
+		// this separate from the device's budget for consuming those grants.
+		bucket := locator(digest([]byte(suite+"issuer/device"), id[:], owner[:])[:16])
 		for ref, m := range device.allowed {
 			if _, found := allowed[ref]; found {
 				return nil, errors.New("ambiguous controller resource")
 			}
 			allowed[ref] = m
+			buckets[ref] = bucket
 		}
 	}
 	rules = maps.Clone(rules)
@@ -54,6 +59,7 @@ func controller(dir, issuerFile string, rules policy) (*server, error) {
 		return nil, err
 	}
 	s.check.issuer = &id
+	s.grantBuckets = buckets
 	s.check.mode = redeem
 	return s, nil
 }
@@ -66,14 +72,24 @@ func grantID(device locator, op, ref [16]byte) [16]byte {
 // reservation consumes it. Both decisions occur on the single writer.
 func (s *server) permitted(v *verified, now int64) bool {
 	issuer := *s.check.issuer
+	bucket, ok := s.grantBuckets[v.resource]
+	if !ok {
+		return false
+	}
 	if v.agent == issuer {
+		// Earlier lab builds used a single issuer bucket. Never admit
+		// a live duplicate during an upgrade.
+		if s.history.seen[replayKey(issuer, v.operation)] > now {
+			return false
+		}
+		v.agent = bucket // Reservation only. The authenticated reply is unchanged.
 		return true
 	}
 	id := grantID(v.agent, v.operation, v.resource)
-	var key replayID
-	copy(key[:16], issuer[:])
-	copy(key[16:], id[:])
-	end := s.history.seen[key]
+	end := s.history.seen[replayKey(bucket, id)]
+	if end == 0 {
+		end = s.history.seen[replayKey(issuer, id)]
+	}
 	if end <= now || v.expiry < end {
 		return false
 	}

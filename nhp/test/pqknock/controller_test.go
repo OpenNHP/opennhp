@@ -3,6 +3,7 @@
 package pqknock
 
 import (
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"os"
@@ -82,6 +83,21 @@ func TestControllerRequiresGrantAndDevice(t *testing.T) {
 	denied(phone, cmd)
 }
 
+func deviceUse(t *testing.T, dir, resource string) verified {
+	t.Helper()
+	var key publicKey
+	raw, err := readKey(filepath.Join(dir, "public"), agentRole, "public", len(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(key[:], raw)
+	ref, ok := reference(labRequest(key, resource))
+	if !ok {
+		t.Fatal("invalid request")
+	}
+	return verified{agent: locate(key), resource: ref}
+}
+
 func TestControllerRestart(t *testing.T) {
 	lab := labAC(t)
 	reopen := func() *server {
@@ -91,20 +107,15 @@ func TestControllerRestart(t *testing.T) {
 		}
 		return s
 	}
-	phone, _, err := localKey(lab.phone, agentRole)
-	if err != nil {
-		t.Fatal(err)
-	}
-	clear(phone.private[:])
-	ref, ok := reference(labRequest(phone.public, "demo"))
-	if !ok {
-		t.Fatal("invalid phone request")
-	}
-	use := verified{agent: locate(phone.public), resource: ref}
+	use := deviceUse(t, lab.phone, "demo")
+	ref := use.resource
 	use.operation[0] = 42
 	use.expiry = 1090
 	ac := reopen()
-	grant := verified{agent: *ac.check.issuer, operation: grantID(use.agent, use.operation, use.resource), expiry: 1060}
+	grant := verified{agent: *ac.check.issuer, resource: ref, operation: grantID(use.agent, use.operation, use.resource), expiry: 1060}
+	if !ac.permitted(&grant, 1000) {
+		t.Fatal("grant denied")
+	}
 	accepted, err := ac.history.reserve(grant, 1000)
 	ac.close()
 	if !accepted || err != nil {
@@ -123,5 +134,44 @@ func TestControllerRestart(t *testing.T) {
 	defer ac.close()
 	if accepted, err = ac.history.reserve(use, 1002); accepted || err != nil {
 		t.Fatal("consumption lost on restart", err)
+	}
+}
+
+func TestGrantBudgets(t *testing.T) {
+	lab := labAC(t)
+	if err := lab.rules.add(filepath.Join(lab.phone, "public"), "photos"); err != nil {
+		t.Fatal(err)
+	}
+	ac, err := controller(lab.ac, filepath.Join(lab.issuer, "public"), lab.rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ac.close()
+	phone := deviceUse(t, lab.phone, "demo").resource
+	photos := deviceUse(t, lab.phone, "photos").resource
+	use := deviceUse(t, lab.laptop, "demo")
+	laptop := use.resource
+	issuer := *ac.check.issuer
+	admit := func(ref [16]byte, i int) bool {
+		v := verified{agent: issuer, resource: ref, expiry: 1060}
+		binary.BigEndian.PutUint64(v.operation[:8], uint64(i))
+		return ac.permitted(&v, 1000) && ac.history.insert(replayKey(v.agent, v.operation), 1000, v.expiry)
+	}
+	for i := range deviceLimit {
+		if !admit(phone, i) {
+			t.Fatalf("early rejection %d", i)
+		}
+	}
+	if admit(photos, deviceLimit) || !admit(laptop, deviceLimit) {
+		t.Fatal("device budget not isolated")
+	}
+	use.expiry = 1090
+	id := grantID(use.agent, use.operation, laptop)
+	if !ac.history.insert(replayKey(issuer, id), 1000, 1060) {
+		t.Fatal("missing legacy grant")
+	}
+	retry := verified{agent: issuer, operation: id, resource: laptop, expiry: 1060}
+	if ac.permitted(&retry, 1001) || !ac.permitted(&use, 1001) {
+		t.Fatal("prior grant lost on upgrade")
 	}
 }

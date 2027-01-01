@@ -46,10 +46,11 @@ func (s *server) run(address string) error {
 }
 
 type server struct {
-	check   verifier
-	shared  map[publicKey]*secret
-	history *journal
-	gateway *forwarder
+	check        verifier
+	shared       map[publicKey]*secret
+	history      *journal
+	gateway      *forwarder
+	grantBuckets map[[16]byte]locator
 }
 
 func (s *server) close() {

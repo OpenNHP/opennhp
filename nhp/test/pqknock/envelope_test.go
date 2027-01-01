@@ -44,7 +44,7 @@ func aead(key, context []byte, purpose string) cipher.AEAD {
 }
 
 func seal(cmd [commandSize]byte, agent, recipient publicKey, ek *mlkem.EncapsulationKey768, ss secret) []byte {
-	defer clear(ss[:])
+	defer clear(ss[:]) // Local copy only.
 	es, ct := ek.Encapsulate()
 	defer clear(es)
 	context := digest(ek.Bytes(), ct)
@@ -98,7 +98,7 @@ func (r *receiver) accept(packet []byte, now int64) bool {
 		return false
 	}
 	ss, ok := r.derive(peer.key)
-	defer clear(ss[:])
+	defer clear(ss[:]) // Local copy only.
 	if !ok {
 		return false
 	}

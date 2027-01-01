@@ -32,6 +32,7 @@ func TestAdmission(t *testing.T) {
 	rand.Read(agent[:])
 	rand.Read(server[:])
 	rand.Read(ss[:])
+	defer clear(ss[:])
 	id := locate(agent)
 	dir := map[locator]entry{id: {agent, request()}}
 	r := receiver{public: server, kem: newKEM(t), directory: dir,
@@ -56,6 +57,21 @@ func TestAdmission(t *testing.T) {
 		changed[i] ^= 1
 		reject("tamper", changed)
 	}
+	// An intact inner command must fail under a different, valid encapsulation.
+	ct := p[:kemSize]
+	es, err := r.kem.Decapsulate(ct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(es)
+	inner, err := aead(es, digest(ek.Bytes(), ct), "envelope").Open(nil, nil, p[kemSize:], ct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, newCT := ek.Encapsulate()
+	defer clear(fresh)
+	rewrapped := aead(fresh, digest(ek.Bytes(), newCT), "envelope").Seal(newCT, nil, inner, newCT)
+	reject("re-wrapped inner command", rewrapped)
 	reject("wrong static secret", seal(cmd, agent, server, ek, secret{}))
 	reject("unknown agent", seal(cmd, publicKey{}, server, ek, ss))
 	reject("wrong recipient", seal(cmd, agent, publicKey{}, ek, ss))

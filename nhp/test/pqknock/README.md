@@ -33,6 +33,7 @@ Only fixed requests fit this model. Reject other message types and all
 dynamic evidence or user data, including explicitly supplied empty maps.
 Never remove these fields to make an existing knock fit. The current
 base64 relay and arbitrary JSON knocks are outside the experiment.
+
 ## Packet checks
 
 The Go tests inject a random static secret to isolate the envelope from
@@ -49,3 +50,7 @@ admits at most 64 operations for this short test. There is no eviction,
 restart protection, shared storage or failover. A real grant requires durable
 replay protection, revocation and authenticated access redemption. The
 sender's address alone proves no identity.
+
+The early returns take different amounts of time. Measure leakage and bound
+the cost of unauthenticated work before considering a network service.
+Clearing local copies in Go does not guarantee erasure of keys in memory.

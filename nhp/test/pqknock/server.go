@@ -50,7 +50,7 @@ func (s *server) close() {
 	for _, ss := range s.shared {
 		clear(ss[:])
 	}
-	s.history.file.Close()
+	s.history.close()
 }
 
 func preparePolicy(dir string, rules policy) (*server, error) {
@@ -114,14 +114,14 @@ func (s *server) listen(sock *net.UDPConn, log io.Writer) error {
 		if err != nil {
 			// Keep the port bound. Closing it could produce ICMP errors.
 			disabled = true
-			fmt.Fprintln(os.Stderr, "admission disabled until restart:", err)
+			fmt.Fprintln(os.Stderr, "admission disabled:", err)
 			continue
 		}
 		// A slow sync may consume an ID past expiry. Never report it as valid.
 		if accepted && time.Now().Unix() < v.expiry {
 			if _, err = fmt.Fprintln(log, "accepted"); err != nil {
 				disabled = true
-				fmt.Fprintln(os.Stderr, "admission disabled after local output failure")
+				fmt.Fprintln(os.Stderr, "admission disabled after local output failure:", err)
 			}
 		}
 	}

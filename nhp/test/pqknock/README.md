@@ -67,10 +67,21 @@ covers process restarts on macOS and Linux.
 
 Use one trusted local directory per server. The journal must exist and
 match the server public key. An exclusive file lock prevents concurrent
-writers using this file. An accepted operation consumes one of 4,096
-permanent slots. The server must sync the record before reporting success.
-Stop admission on storage failure. Rotate to a new server key and directory at the
-limit. Never erase the journal to reuse a key.
+writers. The version 2 journal stores the operation ID, device locator,
+acceptance time and authenticated expiry. Start with a new server
+directory and redistribute its public file if upgrading from version 1.
+Existing agent keys still work. Never reset a journal to reuse a key.
+
+Up to 512 live operations per device and 65,536 total are admitted. A
+full budget silently rejects new operations until capacity returns. The
+server expires records by second. A backward clock step stalls admission
+until the clock catches up to the recorded time. After 131,072 records
+the next admission rewrites only live entries, including that operation.
+The writer locks and syncs the new file, atomically renames it and syncs
+the directory. A crash may leave an unused journal.next file. The
+listener remains single-writer. A sync per accepted packet and occasional
+compaction limit throughput. The limits are capacity bounds, not measured
+rates.
 
 Checksums detect partial records and accidental corruption. They cannot
 detect an older, intact snapshot or protect against local modification.
@@ -169,9 +180,7 @@ which request succeeded. For IPv6, replace both addresses with
   event. No ACK, relay, access controller, user authentication or grant
   is implemented. An event says nothing about source IP ownership.
 * On a journal write or sync error the listener stays bound and discards
-  packets. Check stderr locally. All 4,096 records are shared across the lifetime
-  of the server key, including after an agent pin change. A full journal
-  or torn record requires fresh server keys. A socket read error ends
+  packets. Check stderr locally. A torn record requires fresh server keys. A socket read error ends
   the process. An exit or restart can expose a closed port through ICMP.
   Use network controls to suppress unwanted replies throughout the host
   lifecycle. Check this separately on each network.

@@ -21,6 +21,9 @@ Budget for a single 1,200-byte UDP payload, excluding IP and UDP headers.
 The command contains a lab version, operation and two reserved bytes,
 a four-byte Unix expiry in seconds, a random 16-byte operation ID and a
 16-byte reference to the exact request. Integers use network byte order.
+The expiry range ends in 2106. The inner tag authenticates both the expiry
+and operation ID. The command check verifies the header, expiry window and
+policy reference. The receiver checks the operation ID for replay.
 
 The agent and the server each know the user, device, organization, service
 and resource names. The server checks the reference against a local policy
@@ -54,3 +57,37 @@ sender's address alone proves no identity.
 The early returns take different amounts of time. Measure leakage and bound
 the cost of unauthenticated work before considering a network service.
 Clearing local copies in Go does not guarantee erasure of keys in memory.
+
+## Optional MIKE and UDP test
+
+Only the `pqmike` build tag enables the cgo bridge. Normal Go tests need
+no MIKE checkout. The bridge is outside a `_test.go` file because cgo
+requires that. No daemon imports this package.
+
+Use a disposable development environment with macOS or Linux, Go 1.26,
+a C compiler, CMake, Git, race detector support and both loopback families.
+Review the [pinned research source](https://github.com/tensor-MIKE/mike_c/tree/6057473e460165cc8721c05dc3fbbb73a009d147)
+before building. From the repository root run
+
+```sh
+work=$(mktemp -d)
+git clone https://github.com/tensor-MIKE/mike_c.git "$work/mike"
+git -C "$work/mike" checkout --detach 6057473e460165cc8721c05dc3fbbb73a009d147
+sh nhp/test/pqknock/test-mike.sh "$work/mike"
+```
+
+The script exports the pinned commit into a temporary directory, builds
+the conservative p566_77 reference code and runs the upstream self-test,
+Go vet and race tests. It removes the temporary build. The clone remains
+in `$work`. The Go race detector does not cover internal C operations.
+
+Look for four passing `TestMIKEKnock` cases. One agent uses a single
+public directory entry across two independent recipients on IPv4 and IPv6.
+Each positive case sets and reads back the no-fragment option, sends one
+datagram and compares the received bytes. Negative decisions run in memory.
+
+Loopback cannot establish the path MTU or silence of an Internet endpoint.
+There is no ACK, access controller or firewall operation. No secret pool,
+TLS or QUIC is required. MIKE remains experimental. A recipient can create
+the shared proof for its own pair. Compromise of both recipient private keys
+can expose past commands. This composition needs independent review.

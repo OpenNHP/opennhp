@@ -33,3 +33,24 @@ Only fixed requests fit this model. Reject other message types and all
 dynamic evidence or user data, including explicitly supplied empty maps.
 Never remove these fields to make an existing knock fit. The current
 base64 relay and arbitrary JSON knocks are outside the experiment.
+
+## Packet checks
+
+The Go tests inject a random static secret to isolate the envelope from
+the choice of non-interactive key exchange (NIKE). ML-KEM-768 protects the
+locator. Anyone with the recipient's public key can produce this layer.
+Only the inner tag depends on the sender and recipient's static secret.
+The inner context binds the ordered public keys, the recipient KEM key and
+the fresh ciphertext. Each layer uses HKDF-SHA-384 with a separate purpose
+and AES-256-GCM with a random nonce.
+
+The receiver checks the policy and expiry before reserving the authenticated
+operation ID. A newly encrypted retry has the same ID. A process-local set
+admits at most 64 operations per pinned agent. There is no eviction,
+restart protection, shared storage or failover. A real grant requires durable
+replay protection, revocation and authenticated access redemption. The
+sender's address alone proves no identity.
+
+The early returns take different amounts of time. Measure leakage and bound
+the cost of unauthenticated work before considering a network service.
+Clearing local copies in Go does not guarantee erasure of keys in memory.

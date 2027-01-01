@@ -20,8 +20,10 @@ func main() {
 		if err == nil {
 			fmt.Println("sent one knock, delivery unconfirmed")
 		}
+	case len(args) == 5 && args[0] == "serve":
+		err = pqknock.Serve(args[1], args[2], args[3], args[4])
 	default:
-		fmt.Fprintln(os.Stderr, "usage: pqknock keygen agent|server NEW_DIR\n       pqknock knock AGENT_DIR SERVER_PUBLIC IP:PORT RESOURCE")
+		fmt.Fprintln(os.Stderr, "usage: pqknock keygen agent|server NEW_DIR\n       pqknock knock AGENT_DIR SERVER_PUBLIC IP:PORT RESOURCE\n       pqknock serve SERVER_DIR AGENT_PUBLIC IP:PORT RESOURCE")
 		os.Exit(2)
 	}
 	if err != nil {

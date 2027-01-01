@@ -1,7 +1,8 @@
 # Experimental one-packet knock
 
 This isolated experiment handles fixed, direct NHP_KNK requests. It has
-no production suite ID, negotiation, grant or response. Never send this
+no production suite ID, negotiation, grant or response. See the
+[server instructions](#experimental-server) to run both processes. Never send this
 format to a v1 listener. It makes no claim of NIST compliance.
 
 From `nhp/` run `go test -race ./test/pqknock`.
@@ -143,3 +144,55 @@ A different destination requires its own server public file. The agent
 continues to use the same private directory. Both sides use the agent
 locator as the device ID, fixed lab user and service names, and the exact
 resource argument. The command cannot represent arbitrary identity data.
+
+## Experimental server
+
+Use an isolated network. Start the listener with the server directory,
+the trusted agent public file, a specific local address and one allowed
+resource. The command listens on one address family at a time. Use the
+variables from the [agent instructions](#experimental-agent).
+
+```sh
+"$lab" serve "$work/server" "$work/agent/public" 127.0.0.1:39471 demo
+```
+
+After the readiness line, run the matching `knock` in a second terminal
+with the same paths. Expect one `accepted` line on server stdout. A
+different resource should produce no new line. The agent cannot tell
+which request succeeded. For IPv6, replace both addresses with
+`'[::1]:39471'`. Use an unused port separate from v1.
+
+* The server derives one static secret from its pinned agent on startup.
+  Only this process holds that cached result. It reads no public key from
+  a packet. Each packet still costs one decapsulation if its length fits.
+* There is no UDP response, including after success. The server checks
+  the fixed policy and expiry, syncs the journal, then reports a local
+  event. No ACK, relay, access controller, user authentication or grant
+  is implemented. An event says nothing about source IP ownership.
+* On a journal write or sync error the listener stays bound and discards
+  packets. Check stderr locally. A full journal requires fresh server keys.
+  A process exit or restart can expose a closed port through ICMP.
+  Use network controls to suppress unwanted replies throughout the host
+  lifecycle. Check this separately on each network.
+* To revoke the agent, stop the lab process and restart with a replacement
+  agent public file. Retain the server directory and journal. For server
+  rotation, use a new server directory and distribute the new public file
+  over the trusted channel. The command has no automatic key discovery,
+  downgrade or v1 fallback.
+
+### Measured boundary
+
+Two isolated Linux Docker bridges on one ARM64 host each used an MTU of
+1,280. One agent process per request used the same key directory across
+two independent server containers. For each server and each IP family,
+send one unknown agent request, one authorized agent request for a denied
+resource, then one allowed request. Capture on the receiver interface
+before sending. Keep the socket bound until capture stops.
+
+Across the four cases the captures showed 12 incoming UDP packets.
+Each had one 1,200-byte payload. IPv4 packets were 1,228 bytes with DF set.
+IPv6 packets were 1,248 bytes without a fragment header. There were four
+local acceptances, no UDP replies and no ICMP errors in the capture windows.
+IPv6 neighbor discovery remained visible. These measurements cover the
+running lab service. They do not establish Internet path behavior,
+resistance to traffic analysis or silence of other infrastructure.

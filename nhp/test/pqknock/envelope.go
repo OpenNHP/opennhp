@@ -62,6 +62,7 @@ type entry struct {
 }
 
 type verifier struct {
+	issuer    *locator // Only a controller accepts grant instructions.
 	mode      byte
 	public    publicKey
 	kem       *mlkem.DecapsulationKey768
@@ -113,7 +114,11 @@ func (r *verifier) verify(packet []byte, now int64) (verified, bool) {
 	ref := [16]byte(plain[24:])
 	allowed, ok := peer.allowed[ref]
 	cmd := [commandSize]byte(plain)
-	if !ok || cmd[3] != r.mode {
+	expected := r.mode
+	if r.issuer != nil && id == *r.issuer {
+		expected = issue
+	}
+	if !ok || cmd[3] != expected {
 		return verified{}, false
 	}
 	cmd[3] = silent // Mode was checked separately, check the canonical operation.

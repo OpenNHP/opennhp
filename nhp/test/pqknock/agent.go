@@ -49,33 +49,55 @@ func requestMode(dir, serverFile, address, resource string, mode byte) error {
 	if resource == "" {
 		return errors.New("expected resource")
 	}
-	agent, _, err := localKey(dir, agentRole)
+	link, err := openLink(dir, agentRole, serverFile, serverRole)
 	if err != nil {
 		return err
 	}
-	defer clear(agent.private[:])
-	var peer publicKey
-	raw, err := readKey(serverFile, serverRole, "public", len(peer)+mlkem.EncapsulationKeySize768)
-	if err != nil {
-		return err
-	}
-	copy(peer[:], raw)
-	ek, err := mlkem.NewEncapsulationKey768(raw[len(peer):])
-	if err != nil {
-		return err
-	}
-	ss, ok := agent.exchange(peer)
-	defer clear(ss[:])
-	if !ok {
-		return errors.New("server key agreement failed")
-	}
-	cmd, ok := command(labRequest(agent.public, resource), time.Now().Unix()+60)
+	defer link.clear()
+	cmd, ok := command(labRequest(link.from, resource), time.Now().Unix()+60)
 	if !ok {
 		return errors.New("invalid knock request")
 	}
 	cmd[3] = mode
-	p, answer := encapsulate(cmd, agent.public, peer, ek, ss)
-	return exchange(address, p, answer, 2*time.Second)
+	return link.send(address, cmd, 2*time.Second)
+}
+
+// A link holds the static result in process memory only.
+type link struct {
+	from, to publicKey
+	ek       *mlkem.EncapsulationKey768
+	shared   secret
+}
+
+func (l *link) clear() { clear(l.shared[:]) }
+
+func openLink(dir, localRole, file, peerRole string) (*link, error) {
+	agent, _, err := localKey(dir, localRole)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(agent.private[:])
+	var peer publicKey
+	raw, err := readKey(file, peerRole, "public", len(peer)+mlkem.EncapsulationKeySize768)
+	if err != nil {
+		return nil, err
+	}
+	copy(peer[:], raw)
+	ek, err := mlkem.NewEncapsulationKey768(raw[len(peer):])
+	if err != nil {
+		return nil, err
+	}
+	ss, ok := agent.exchange(peer)
+	defer clear(ss[:])
+	if !ok {
+		return nil, errors.New("peer key agreement failed")
+	}
+	return &link{agent.public, peer, ek, ss}, nil
+}
+
+func (l *link) send(address string, cmd [commandSize]byte, timeout time.Duration) error {
+	p, answer := encapsulate(cmd, l.from, l.to, l.ek, l.shared)
+	return exchange(address, p, answer, timeout)
 }
 
 func exchange(address string, p []byte, answer *reply, timeout time.Duration) error {

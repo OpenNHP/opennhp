@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/OpenNHP/opennhp/nhp/common"
 )
 
@@ -17,11 +19,15 @@ type policy map[locator]entry
 
 // Local trusted input. Only complete snapshots are installed, before binding.
 func loadPolicy(path string) (policy, error) {
-	f, err := os.Open(path)
+	f, err := os.OpenFile(filepath.Clean(path), os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("expected a regular policy file")
+	}
 	rules := make(policy)
 	scan := bufio.NewScanner(f)
 	for line := 1; scan.Scan(); line++ {

@@ -31,8 +31,20 @@ func main() {
 		if err == nil {
 			fmt.Println("server confirmed admission")
 		}
+	case len(args) == 5 && args[0] == "controller":
+		err = pqknock.ServeController(args[1], args[2], args[3], args[4])
+	case len(args) == 6 && args[0] == "use":
+		err = pqknock.Use(args[1], args[2], args[3], args[4], args[5])
+		if err == nil {
+			fmt.Println("controller confirmed one use")
+		}
 	default:
-		fmt.Fprintln(os.Stderr, "usage: pqknock keygen agent|server NEW_DIR\n       pqknock knock|knock-ack AGENT_DIR SERVER_PUBLIC IP:PORT RESOURCE\n       pqknock serve SERVER_DIR AGENT_PUBLIC IP:PORT RESOURCE\n       pqknock serve-policy|serve-ack SERVER_DIR POLICY IP:PORT")
+		fmt.Fprintln(os.Stderr, `usage: pqknock keygen agent|server|ac|issuer NEW_DIR
+       pqknock knock|knock-ack AGENT_DIR SERVER_PUBLIC IP:PORT RESOURCE
+       pqknock serve SERVER_DIR AGENT_PUBLIC IP:PORT RESOURCE
+       pqknock serve-policy|serve-ack SERVER_DIR POLICY IP:PORT
+       pqknock controller AC_DIR ISSUER_PUBLIC POLICY IP:PORT
+       pqknock use AGENT_DIR AC_PUBLIC IP:PORT RESOURCE OPERATION`)
 		os.Exit(2)
 	}
 	if err != nil {

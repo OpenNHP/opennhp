@@ -78,7 +78,7 @@ func TestReceiptRequiresFreshAdmission(t *testing.T) {
 	if _, err = sock.Write(denied); err != nil {
 		t.Fatal(err)
 	}
-	if err = sock.SetReadDeadline(time.Now().Add(150 * time.Millisecond)); err != nil {
+	if err = sock.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = sock.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {

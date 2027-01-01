@@ -9,8 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/OpenNHP/opennhp/nhp/core"
 )
 
@@ -83,14 +81,14 @@ func TestMIKEKnock(t *testing.T) {
 func loopback(t *testing.T, network string, p []byte) []byte {
 	t.Helper()
 	ip := net.IPv4(127, 0, 0, 1)
-	level, option, value := unix.IPPROTO_IP, ipv4Option, ipv4Value
+
 	if network == "udp6" {
 		ip = net.IPv6loopback
-		level, option, value = unix.IPPROTO_IPV6, unix.IPV6_DONTFRAG, 1
+
 	}
 	dst, err := net.ListenUDP(network, &net.UDPAddr{IP: ip})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("requires %s loopback: %v", network, err)
 	}
 	defer dst.Close()
 	src, err := net.DialUDP(network, nil, dst.LocalAddr().(*net.UDPAddr))
@@ -98,20 +96,8 @@ func loopback(t *testing.T, network string, p []byte) []byte {
 		t.Fatal(err)
 	}
 	defer src.Close()
-	raw, err := src.SyscallConn()
-	if err != nil {
+	if err = noFragment(src, network); err != nil {
 		t.Fatal(err)
-	}
-	var optErr error
-	var actual int
-	err = raw.Control(func(fd uintptr) {
-		optErr = unix.SetsockoptInt(int(fd), level, option, value)
-		if optErr == nil {
-			actual, optErr = unix.GetsockoptInt(int(fd), level, option)
-		}
-	})
-	if err != nil || optErr != nil || actual != value {
-		t.Fatalf("cannot confirm fragmentation setting %d, got %d (%v, %v)", value, actual, err, optErr)
 	}
 	if err = dst.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
 		t.Fatal(err)

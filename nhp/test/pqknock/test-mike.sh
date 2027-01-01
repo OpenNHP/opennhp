@@ -1,8 +1,17 @@
 #!/bin/sh
 # Opt-in only. Build a reviewed, pinned source tree outside the Go module.
 set -eu
-src=${1:?usage: sh test-mike.sh /absolute/path/to/mike_c}
+src=${1:?usage: sh test-mike.sh /path/to/mike_c [new-output-dir]}
+out=${2:-}
+case "$out" in
+    ""|/*) ;;
+    *) out="$PWD/$out" ;;
+esac
 rev=6057473e460165cc8721c05dc3fbbb73a009d147
+if [ -n "$out" ] && { [ -e "$out" ] || [ -L "$out" ] || [ ! -d "$(dirname "$out")" ]; }; then
+    echo "Choose a new output directory under an existing directory" >&2
+    exit 1
+fi
 case "$(uname -s)" in
     Darwin|Linux) ;;
     *) echo "The UDP fixture requires macOS or Linux" >&2; exit 1 ;;
@@ -21,7 +30,7 @@ tar -xf "$tmp/mike.tar" -C "$tmp/mike"
 cp testdata/adapter.c "$tmp/mike/"
 cat >> "$tmp/mike/CMakeLists.txt" <<'END'
 
-add_library(pqknock SHARED adapter.c)
+add_library(pqknock STATIC adapter.c)
 target_link_libraries(pqknock PRIVATE mike_p566_77)
 END
 cmake -S "$tmp/mike" -B "$tmp/build" -DMIKE_PRIME_CHOICE=conservative \
@@ -33,7 +42,29 @@ cmake --build "$tmp/build" -j 4 --target pqknock mike_test_scheme_p566_77
 }
 grep 'All MIKE tests passed' "$tmp/selftest.log"
 
+# Include only the reference variant and system RNG. Never link the
+# deterministic generator used by upstream known-answer tests.
+mkdir "$tmp/lib"
+(
+    cd "$tmp/build"
+    set -- libpqknock.a src/libmike_p566_77.a src/*/ref/p566_77/*.a src/common/generic/libmike_common_sys.a
+    case "$(uname -s)" in
+        Darwin) xcrun libtool -static -o ../lib/libpqknock.a "$@" ;;
+        Linux)
+            {
+                echo 'create ../lib/libpqknock.a'
+                printf 'addlib %s\n' "$@"
+                echo save
+                echo end
+            } | ar -M ;;
+    esac
+)
 export CGO_ENABLED=1
-export LIBRARY_PATH="$tmp/build${LIBRARY_PATH:+:$LIBRARY_PATH}"
-go vet -tags=pqmike .
-go test -run . -count=1 -race -tags=pqmike -ldflags="-r $tmp/build" -v .
+export LIBRARY_PATH="$tmp/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
+go vet -tags=pqmike ./...
+go test -run . -count=1 -race -tags=pqmike -v ./...
+if [ -n "$out" ]; then
+    go build -tags=pqmike -o "$tmp/pqknock" ./cmd/pqknock
+    mkdir -m 700 "$out"
+    cp "$tmp/mike/LICENSE" "$tmp/mike/NOTICE" "$tmp/pqknock" "$out/"
+fi

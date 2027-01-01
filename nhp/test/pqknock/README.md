@@ -1,7 +1,7 @@
 # Experimental one-packet knock
 
-This is a test fixture for direct NHP_KNK requests. It has no daemon entry
-point, production suite ID, negotiation, grant or response. Never send this
+This isolated experiment handles fixed, direct NHP_KNK requests. It has
+no production suite ID, negotiation, grant or response. Never send this
 format to a v1 listener. It makes no claim of NIST compliance.
 
 From `nhp/` run `go test -race ./test/pqknock`.
@@ -79,7 +79,7 @@ requires another replay design. This experiment has no distributed store.
 
 ## Optional MIKE and UDP test
 
-Only the `pqmike` build tag enables the cgo bridge. Normal Go tests need
+The `pqmike` build tag enables the command and cgo bridge. Normal Go tests need
 no MIKE checkout. The bridge is outside a `_test.go` file because cgo
 requires that. No daemon imports this package.
 
@@ -92,10 +92,10 @@ before building. From the repository root run
 work=$(mktemp -d)
 git clone https://github.com/tensor-MIKE/mike_c.git "$work/mike"
 git -C "$work/mike" checkout --detach 6057473e460165cc8721c05dc3fbbb73a009d147
-sh nhp/test/pqknock/test-mike.sh "$work/mike"
+sh nhp/test/pqknock/test-mike.sh "$work/mike" "$work/bin"
 ```
 
-The script exports the pinned commit into a temporary directory, builds
+Omit the output directory to run only the tests. The script exports the pinned commit into a temporary directory, builds
 the conservative p566_77 reference code and runs the upstream self-test,
 Go vet and race tests. It removes the temporary build. The clone remains
 in `$work`. The Go race detector does not cover internal C operations.
@@ -110,3 +110,36 @@ There is no ACK, access controller or firewall operation. No secret pool,
 TLS or QUIC is required. MIKE remains experimental. A recipient can create
 the shared proof for its own pair. Compromise of both recipient private keys
 can expose past commands. This composition needs independent review.
+
+## Experimental agent
+
+The command links the MIKE reference library into the executable. It
+supports macOS and Linux. Keep the binary and research keys in a private
+lab. Use fresh directories outside the repository.
+
+```sh
+lab="$work/bin/pqknock"
+"$lab" keygen agent "$work/agent"
+"$lab" keygen server "$work/server"
+```
+
+Generate the keys on their respective machines for a two-host test.
+Exchange **only** the public files over a trusted channel. Verify their
+origin before use. A checksum detects accidental damage and incorrect
+roles. It cannot authenticate a replacement file. The private files are
+unencrypted and must have owner-only permissions. Keep the server's
+journal with its private file.
+
+Once the lab receiver is running, use the pinned server public file
+and a numeric private or loopback address. For a local receiver use
+
+```sh
+"$lab" knock "$work/agent" "$work/server/public" 127.0.0.1:39471 demo
+```
+
+Each invocation creates a new operation. One successful write only
+confirms local submission. There is no retry, address lookup or fallback.
+A different destination requires its own server public file. The agent
+continues to use the same private directory. Both sides use the agent
+locator as the device ID, fixed lab user and service names, and the exact
+resource argument. The command cannot represent arbitrary identity data.

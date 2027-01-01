@@ -46,7 +46,7 @@ and AES-256-GCM with a random nonce.
 
 The receiver checks the policy and expiry before reserving the authenticated
 operation ID. A newly encrypted retry has the same ID. A process-local set
-admits at most 64 operations for this short test. There is no eviction,
+admits at most 64 operations per pinned agent. There is no eviction,
 restart protection, shared storage or failover. A real grant requires durable
 replay protection, revocation and authenticated access redemption. The
 sender's address alone proves no identity.

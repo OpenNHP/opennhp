@@ -27,16 +27,17 @@ func newCommand(t *testing.T, expiry int64) [commandSize]byte {
 
 // Inject only the static secret so these tests need no external NIKE library.
 func TestAdmission(t *testing.T) {
-	var agent, server publicKey
+	var agent, second, server publicKey
 	var ss secret
 	rand.Read(agent[:])
+	rand.Read(second[:])
 	rand.Read(server[:])
 	rand.Read(ss[:])
 	defer clear(ss[:])
 	id := locate(agent)
-	dir := map[locator]entry{id: {agent, request()}}
+	dir := map[locator]entry{id: {agent, request()}, locate(second): {second, request()}}
 	r := receiver{public: server, kem: newKEM(t), directory: dir,
-		derive: func(pk publicKey) (secret, bool) { return ss, pk == agent }}
+		derive: func(pk publicKey) (secret, bool) { return ss, pk == agent || pk == second }}
 	ek := r.kem.EncapsulationKey()
 	cmd := newCommand(t, 1000)
 	p := seal(cmd, agent, server, ek, ss)
@@ -70,8 +71,8 @@ func TestAdmission(t *testing.T) {
 	}
 	fresh, newCT := ek.Encapsulate()
 	defer clear(fresh)
-	rewrapped := aead(fresh, digest(ek.Bytes(), newCT), "envelope").Seal(newCT, nil, inner, newCT)
-	reject("re-wrapped inner command", rewrapped)
+	rewrapped := aead(fresh, digest(ek.Bytes(), newCT), "envelope").Seal(nil, nil, inner, newCT)
+	reject("re-wrapped inner command", append(newCT, rewrapped...))
 	reject("wrong static secret", seal(cmd, agent, server, ek, secret{}))
 	reject("unknown agent", seal(cmd, publicKey{}, server, ek, ss))
 	reject("wrong recipient", seal(cmd, agent, publicKey{}, ek, ss))
@@ -96,7 +97,7 @@ func TestAdmission(t *testing.T) {
 			accepted++
 		}
 	}
-	if accepted != 1 || r.accept(retry, 950) || len(r.seen) != 1 {
+	if accepted != 1 || r.accept(retry, 950) || len(r.seen[id]) != 1 {
 		t.Fatal("expected exactly one admission across simultaneous copies and a re-sealed retry")
 	}
 	if !r.accept(seal(newCommand(t, 1000), agent, server, ek, ss), 950) {
@@ -107,7 +108,12 @@ func TestAdmission(t *testing.T) {
 			t.Fatal("early capacity rejection")
 		}
 	}
-	if r.accept(seal(newCommand(t, 1000), agent, server, ek, ss), 950) || !r.seen[operation{id, [16]byte(cmd[8:24])}] {
+	if r.accept(seal(newCommand(t, 1000), agent, server, ek, ss), 950) || !r.seen[id][[16]byte(cmd[8:24])] {
 		t.Fatal("capacity limit failed or evicted a live operation")
+	}
+
+	// Same synthetic secret and same operation ID isolate the agent binding.
+	if !r.accept(seal(cmd, second, server, ek, ss), 950) {
+		t.Fatal("one agent exhausted another agent's budget")
 	}
 }

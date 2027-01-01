@@ -51,17 +51,13 @@ func seal(cmd [commandSize]byte, agent, recipient publicKey, ek *mlkem.Encapsula
 	bound := digest(agent[:], recipient[:], context)
 	id := locate(agent)
 	inner := aead(ss[:], bound, "command").Seal(id[:], nil, cmd[:], bound)
-	return aead(es, context, "envelope").Seal(ct, nil, inner, ct)
+	outer := aead(es, context, "envelope").Seal(nil, nil, inner, ct)
+	return append(ct, outer...)
 }
 
 type entry struct {
 	key     publicKey
 	allowed common.AgentKnockMsg
-}
-
-type operation struct {
-	agent locator
-	id    [16]byte
 }
 
 type receiver struct {
@@ -71,7 +67,7 @@ type receiver struct {
 	derive    func(publicKey) (secret, bool)
 
 	mu   sync.Mutex
-	seen map[operation]bool
+	seen map[locator]map[[16]byte]bool
 }
 
 // One decision only. No socket, error response, grant or legacy fallback.
@@ -112,17 +108,21 @@ func (r *receiver) accept(packet []byte, now int64) bool {
 		return false
 	}
 
-	// Re-encrypting a command must not create a new operation. A full lab
-	// receiver stops accepting work rather than dropping a replay record.
-	op := operation{id, [16]byte(plain[8:24])}
+	// Reserve the authenticated operation ID once, even across re-encryption.
+	// Each pinned agent gets its own budget. Never evict live operations.
+	op := [16]byte(plain[8:24])
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.seen[op] || len(r.seen) >= 64 {
+	if r.seen == nil {
+		r.seen = make(map[locator]map[[16]byte]bool)
+	}
+	if r.seen[id] == nil {
+		r.seen[id] = make(map[[16]byte]bool)
+	}
+	seen := r.seen[id]
+	if seen[op] || len(seen) >= 64 {
 		return false
 	}
-	if r.seen == nil {
-		r.seen = make(map[operation]bool)
-	}
-	r.seen[op] = true
+	seen[op] = true
 	return true
 }

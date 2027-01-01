@@ -50,5 +50,7 @@ process
  out(net,(pub(a),pub(b),pub(e),pub(d),pub(f),third,g));
  ((!agent(a,pub(b),pub(e),protected)) |
   (!agent(a,pub(d),pub(f),protected)) |
+  (* Public test payload only for the disclosed and externally selected peers. *)
   (!agent(a,pub(third),pub(g),handle(pub(a)))) |
+  (!(in(net,(other:pk,ek:pk)); agent(a,other,ek,handle(pub(a))))) |
   (!server(pub(a),b,e)) | (!server(pub(a),d,f)))

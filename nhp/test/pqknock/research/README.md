@@ -1,7 +1,7 @@
 # What can a recipient conclude from a knock?
 
 **Scope.** This is a symbolic analysis of the two envelopes in the
-OpenNHP direct UDP experiment. All keys in the directory are pinned.
+OpenNHP direct UDP experiment. Each honest server pins the agent public key.
 A recipient must verify both envelopes, apply current policy and reserve the
 operation ID before recording acceptance. Only the first step is modeled.
 
@@ -18,6 +18,10 @@ this directory with `proverif knock.pv`. The first two results should be true.
   symbolic private payload sent to those two recipients. A third recipient
   has both of its own private keys and receives other messages from the
   same agent. The model gives the network all of that recipient's secrets.
+  A separate process also lets the network select arbitrary symbolic
+  recipient key pairs for requests containing only a public value.
+  This checks cross-recipient separation. It does not model parsing an
+  invalid native key or authorizing a new agent.
 
 The third query checks that verification can actually happen.
 The result `not event(verified(...)) is false` is expected. ProVerif
@@ -51,7 +55,8 @@ also check this binding using a valid replacement outer envelope.
 
 ## Limits and remaining decisions
 
-The model assumes ideal primitives. It does not prove the mathematical
+The model assumes ideal primitives and distinct agent and server roles.
+Never reuse an agent key as a server key. It does not prove the mathematical
 assumptions behind MIKE, quantum security, constant-time execution or a
 specific security category. [MIKE section 5](https://mike.isogeni.es/mike.pdf)
 relies on a new assumption. Independent implementation and protocol review

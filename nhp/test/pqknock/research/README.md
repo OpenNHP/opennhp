@@ -8,7 +8,7 @@ operation ID before recording acceptance. Only the first step is modeled.
 ## Reproduce the checks
 
 Run [ProVerif](https://bblanche.gitlabpages.inria.fr/proverif/) 2.05 in
-this directory with `proverif knock.pv`. The two results should be true.
+this directory with `proverif knock.pv`. The first two results should be true.
 
 * **Origin.** Every verification at either honest recipient corresponds
   to a send with the same agent public key, recipient NIKE and KEM public
@@ -19,19 +19,20 @@ this directory with `proverif knock.pv`. The two results should be true.
   has both of its own private keys and receives other messages from the
   same agent. The model gives the network all of that recipient's secrets.
 
-To check that verification can actually happen, temporarily add this
-query immediately before `let agent` and run ProVerif again.
-
-```text
-query a:pk,b:pk,e:pk,c:bitstring,m:bitstring; event(verified(a,b,e,c,m)).
-```
-
+The third query checks that verification can actually happen.
 The result `not event(verified(...)) is false` is expected. ProVerif
 finds a trace reaching verification. All three results were reproduced
 with 2.05. The reachability check guards against a model that rejects
 every honest message.
 
 ## Relationship to the code
+
+The symbolic public key type is shared by both algorithms. The processes
+generate separate private keys for each purpose and pass them in order.
+The code uses different encodings for the two public key types. Whenever
+the envelope, role binding, directory assumptions or key schedule change,
+compare this table with the Go implementation and rerun all three queries.
+The model is maintained separately. It does not parse Go source.
 
 | Model | Implementation and assumption |
 | --- | --- |

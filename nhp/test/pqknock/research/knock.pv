@@ -26,6 +26,8 @@ query a:pk,b:pk,e:pk,c:bitstring,m:bitstring;
  event(verified(a,b,e,c,m)) ==> event(sent(a,b,e,c,m)).
 free protected: bitstring [private].
 query attacker(protected).
+(* Sanity check. Expect 'not event(verified(...)) is false'. *)
+query a:pk,b:pk,e:pk,c:bitstring,m:bitstring; event(verified(a,b,e,c,m)).
 
 let agent(a:sk,b:pk,e:pk,payload:bitstring) =
  new r:coins; new n:coins; new v:coins; new op:bitstring;

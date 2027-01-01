@@ -14,11 +14,19 @@ import (
 // Serve accepts one pinned agent and resource. Its only effect after
 // recording the operation is a line on the local output stream.
 func Serve(dir, agentFile, address, resource string) error {
+	rules := make(policy)
+	if err := rules.add(agentFile, resource); err != nil {
+		return err
+	}
+	return serve(dir, rules, address)
+}
+
+func serve(dir string, rules policy, address string) error {
 	family, addr, err := endpoint(address)
 	if err != nil {
 		return err
 	}
-	s, err := prepare(dir, agentFile, resource)
+	s, err := preparePolicy(dir, rules)
 	if err != nil {
 		return err
 	}
@@ -34,25 +42,21 @@ func Serve(dir, agentFile, address, resource string) error {
 
 type server struct {
 	check   verifier
-	shared  secret
+	shared  map[publicKey]*secret
 	history *journal
 }
 
 func (s *server) close() {
-	clear(s.shared[:])
+	for _, ss := range s.shared {
+		clear(ss[:])
+	}
 	s.history.file.Close()
 }
 
-func prepare(dir, agentFile, resource string) (*server, error) {
-	if resource == "" {
-		return nil, errors.New("expected an authorized resource")
+func preparePolicy(dir string, rules policy) (*server, error) {
+	if len(rules) == 0 {
+		return nil, errors.New("empty policy")
 	}
-	var agent publicKey
-	raw, err := readKey(agentFile, agentRole, "public", len(agent))
-	if err != nil {
-		return nil, err
-	}
-	copy(agent[:], raw)
 	self, kem, err := localKey(dir, serverRole)
 	if err != nil {
 		return nil, err
@@ -67,24 +71,25 @@ func prepare(dir, agentFile, resource string) (*server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &server{history: history}
-	// A single trusted peer. No network input reaches the native provider.
-	var ok bool
-	s.shared, ok = self.exchange(agent)
-	if !ok {
-		s.close()
-		return nil, errors.New("agent key agreement failed")
+	s := &server{history: history, shared: make(map[publicKey]*secret, len(rules))}
+	// Precompute once per device, even for a device with many resources.
+	for _, peer := range rules {
+		ss, ok := self.exchange(peer.key)
+		if !ok {
+			clear(ss[:])
+			s.close()
+			return nil, errors.New("agent key agreement failed")
+		}
+		s.shared[peer.key] = (*secret)(&ss)
 	}
-	s.check = verifier{
-		public: self.public, kem: kem,
-		directory: map[locator]entry{locate(agent): {agent, labRequest(agent, resource)}},
+	s.check = verifier{public: self.public, kem: kem, directory: rules,
 		derive: func(pk publicKey) (secret, bool) {
-			if pk != agent {
+			ss, ok := s.shared[pk]
+			if !ok {
 				return secret{}, false
 			}
-			return s.shared, true
-		},
-	}
+			return *ss, true
+		}}
 	return s, nil
 }
 

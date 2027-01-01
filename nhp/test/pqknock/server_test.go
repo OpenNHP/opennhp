@@ -183,3 +183,11 @@ func TestOutputFailureDisablesAdmission(t *testing.T) {
 		t.Fatal("expected exactly one durable reservation after local output failed")
 	}
 }
+
+func prepare(dir, file, resource string) (*server, error) {
+	rules := make(policy)
+	if err := rules.add(file, resource); err != nil {
+		return nil, err
+	}
+	return preparePolicy(dir, rules)
+}

@@ -39,7 +39,7 @@ func TestJournal(t *testing.T) {
 	refuse(publicKey{2})
 	j := open()
 	refuse(key)
-	v := verified{locator{3}, [16]byte{4}, 1000}
+	v := verified{agent: locator{3}, operation: [16]byte{4}, expiry: 1000}
 	if ok, e := j.reserve(v, 1000); ok || e != nil {
 		t.Fatal("expired request admitted")
 	}

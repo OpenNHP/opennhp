@@ -25,7 +25,7 @@ func generate(t *testing.T) *mikePair {
 func TestMIKEKnock(t *testing.T) {
 	agent := generate(t)
 	id := locate(agent.public)
-	directory := map[locator]entry{id: {agent.public, request()}}
+	directory := map[locator]entry{id: {agent.public, permission(request())}}
 	var sites []*receiver
 	for range 2 {
 		server := generate(t)
@@ -64,7 +64,7 @@ func TestMIKEKnock(t *testing.T) {
 				allowed.HeaderType = core.NHP_RKN
 				wrongPolicy := receiver{verifier: verifier{
 					public: r.public, kem: r.kem, derive: r.derive,
-					directory: map[locator]entry{id: {agent.public, allowed}},
+					directory: map[locator]entry{id: {agent.public, permission(allowed)}},
 				}}
 				if wrongPolicy.accept(got, now) {
 					t.Fatal("admitted a knock under reknock-only policy")

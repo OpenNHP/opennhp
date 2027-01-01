@@ -22,8 +22,10 @@ func main() {
 		}
 	case len(args) == 5 && args[0] == "serve":
 		err = pqknock.Serve(args[1], args[2], args[3], args[4])
+	case len(args) == 4 && args[0] == "serve-policy":
+		err = pqknock.ServePolicy(args[1], args[2], args[3])
 	default:
-		fmt.Fprintln(os.Stderr, "usage: pqknock keygen agent|server NEW_DIR\n       pqknock knock AGENT_DIR SERVER_PUBLIC IP:PORT RESOURCE\n       pqknock serve SERVER_DIR AGENT_PUBLIC IP:PORT RESOURCE")
+		fmt.Fprintln(os.Stderr, "usage: pqknock keygen agent|server NEW_DIR\n       pqknock knock AGENT_DIR SERVER_PUBLIC IP:PORT RESOURCE\n       pqknock serve SERVER_DIR AGENT_PUBLIC IP:PORT RESOURCE\n       pqknock serve-policy SERVER_DIR POLICY IP:PORT")
 		os.Exit(2)
 	}
 	if err != nil {

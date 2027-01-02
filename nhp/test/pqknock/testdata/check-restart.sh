@@ -26,16 +26,19 @@ case "$1" in
         echo 'One used grant and one pending grant. Restart now.'
         ;;
     after)
+        # Confirm the gateway, controller, store and service are ready.
+        op=$(request "$2")
+        read_once "$3" "$op"
         if "$lab" fetch device ac "$3" demo "$(cat "$state/used")" >"$state/result" 2>"$state/error"; then
             echo 'used grant accepted twice' >&2
             exit 1
         fi
-        test ! -s "$state/result"
-        grep -q 'i/o timeout' "$state/error"
+        if [ -s "$state/result" ] || ! grep -q 'i/o timeout' "$state/error"; then
+            echo 'expected a timeout without output for the used grant' >&2
+            exit 1
+        fi
         # This older grant must still work to rule out expiry or a lost cluster.
         read_once "$3" "$(cat "$state/pending")"
-        op=$(request "$2")
-        read_once "$3" "$op"
         echo 'Pending and fresh grants worked. The used grant timed out.'
         ;;
     *)

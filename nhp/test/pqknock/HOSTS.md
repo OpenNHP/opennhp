@@ -104,3 +104,37 @@ four private reads and no extra backend calls. The gateway stayed silent
 during quorum loss and recovered. This tests process and guest isolation.
 It does not measure physical host failures, durable disk recovery,
 Internet paths, traffic-analysis resistance or production capacity.
+
+## Check grants after a store restart
+
+Use a fresh, disposable deployment with persistent storage. Use the
+same three member data directories before and after restart. Keep the
+services running and start with empty hit logs. Run the first command
+on the agent in a fresh private working directory with the public files
+and device key from the provisioning step.
+
+```sh
+sh testdata/check-restart.sh before 10.78.0.1:39600 10.78.0.2:39500
+```
+
+Check that the total hit count is one. Stop the test gateways, controllers
+and all three test store processes. Restart the store with the original
+member data. Check quorum and restart the listeners with the same keys,
+policies and sockets. Run this command in the same agent directory
+before the original 60-second grant expires.
+
+```sh
+sh testdata/check-restart.sh after 10.78.0.2:39600 10.78.0.3:39500
+```
+
+The used grant must time out. The older unused grant must still work.
+This order rules out expiry as the reason for the timeout. A fresh
+request must also work. Require exactly three backend calls in total.
+Use a link capture to check for unwanted replies. Keep the state
+directory private and discard it with the test deployment.
+
+A separate Linux ARM64 run stopped all three etcd 3.6.8 processes,
+one gateway and one controller with SIGKILL. They restarted on the
+same host with the same Docker volume. The test passed with three
+backend calls. This measures process recovery. It does not test
+power loss, independent disks or recovery from a stale snapshot.

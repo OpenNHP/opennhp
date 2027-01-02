@@ -77,10 +77,12 @@ covers KEM use. This nested construction has no NIST approval claim.
   A model without a response process cannot establish network silence.
   Test resource limits and overload separately. Per-peer state in a
   local replay store is distinct from a provisioned per-server credential.
-## Encrypted confirmations and one-use grants
 
-Run `proverif flow.pv` with ProVerif 2.05. This separate model follows two
-honest devices with one portable key each, one gateway, its distinct issuer
+## Encrypted confirmations and grant redemption
+
+Run `sh check.sh` in this directory with ProVerif 2.05 on PATH to check
+both models. Use `proverif flow.pv` to see the traces. This model follows
+two honest devices with one long-term key pair each, a gateway, its issuer
 key and one access controller (AC). Both devices can request the same
 resource. The network is public. Peers and their roles are pinned. There
 are unbounded sessions. A device can also submit a use request for a

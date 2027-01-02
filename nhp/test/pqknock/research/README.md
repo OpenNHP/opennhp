@@ -77,3 +77,40 @@ covers KEM use. This nested construction has no NIST approval claim.
   A model without a response process cannot establish network silence.
   Test resource limits and overload separately. Per-peer state in a
   local replay store is distinct from a provisioned per-server credential.
+## Encrypted confirmations and one-use grants
+
+Run `proverif flow.pv` with ProVerif 2.05. This separate model follows two
+honest devices with one portable key each, one gateway, its distinct issuer
+key and one access controller (AC). Both devices can request the same
+resource. The network is public. Peers and their roles are pinned. There
+are unbounded sessions. A device can also submit a use request for a
+network-selected operation ID before it receives any confirmation.
+
+Expect six true results in this order.
+
+| Query | Meaning under these assumptions |
+| --- | --- |
+| confirmed ⇒ accepted | A caller that accepts an encrypted ACK has a matching receiver decision for the exact request packet and command. This covers all four reply modes. |
+| committed ⇒ authorized | Each AC grant has a matching gateway instruction for the grant ID and reference. |
+| notified ⇒ committed | Confirmation of an access request implies the AC committed the corresponding grant. A local receipt alone cannot establish this. |
+| used ⇒ presented, committed and request | A successful use requires a matching device presentation, grant and access request for the same device, operation and reference. |
+| finished ⇒ used | A device that accepts the final use ACK has a corresponding AC use decision. |
+| Reference secrecy | The public network cannot derive the private request reference from these flows. This assumes it does not already know the resource name. |
+
+The last two queries ask if receipt confirmation and a complete access
+flow are unreachable. Both negations must be **false**. These positive
+traces help detect a model that cannot complete the protocol.
+
+The model uses the original envelope abstractions. `ackKey` separates
+the response purpose and binds the static and encapsulated secrets, the
+ordered public keys and the entire request. The version, expiry and
+serialization are abstracted out. The fixed allowed reference represents
+local policy. Controller commit and notification events represent
+successful writes and verification in the Go implementation.
+
+These are non-injective correspondences. A table records grant existence
+and does not remove entries. The model intentionally permits replay. It
+cannot prove single consumption, expiration, storage durability, quorum
+behavior, traffic invisibility, or correctness of the C and Go code.
+Test these separately. It assumes honest services, no key compromise
+and ideal primitives. It does not establish NIST compliance.

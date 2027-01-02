@@ -431,6 +431,26 @@ latency. The paced rate is an input. It does not establish capacity.
 The earlier comparison with the unsharded store at 250aaa27 measured
 634 versus 2,366 commits/s when the writers used distinct shards.
 
+After a confirmed write conflict, the writer waits a random 0 to 10.2 ms
+before taking a new snapshot. This spreads simultaneous retries across
+several local store round trips. The original 500 ms budget still applies.
+An ambiguous write error ends the attempt. A first attempt or an immediately rejected
+grant has no added delay.
+
+Seven alternating runs of the short benchmark on the same local cluster
+gave the following medians. The baseline was 742a2517.
+
+| Eight writers | Before | With retry delay |
+| --- | ---: | ---: |
+| One shard, commits/s | 644.1 | 978.5 |
+| One shard, p95 | 31.65 ms | 31.02 ms |
+| One shard, p99 | 91.16 ms | 62.15 ms |
+| Eight shards, commits/s | 2,410 | 2,323 |
+
+The tradeoff is higher latency in some workloads. In one paced run per
+version at 48/s, p95 rose from 27.35 to 34.06 ms. Each run completed
+3,600 claims. These figures do not predict performance across hosts.
+
 Use only a disposable cluster and trusted loopback endpoints. Set
 `PQKNOCK_TEST_ETCD` to a comma-separated list of numeric IP:port pairs
 with distinct first and last members. Run

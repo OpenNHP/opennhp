@@ -21,6 +21,13 @@ func TestReplicaAdmission(t *testing.T) {
 	if err := Keygen("replica-server", dir); err != nil {
 		t.Fatal(err)
 	}
+	old := filepath.Join(dir, "replica-private")
+	if err := os.Link(filepath.Join(dir, replicaFile), old); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readPair(dir, serverRole, "replica-private"); err == nil {
+		t.Fatal("v2 receiver opened as a v1 replica")
+	}
 	if _, _, err := localKey(dir, serverRole); err == nil {
 		t.Fatal("replica opened with local credentials")
 	}

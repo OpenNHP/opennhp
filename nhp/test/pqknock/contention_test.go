@@ -20,7 +20,7 @@ func BenchmarkContention(b *testing.B) {
 	rand.Read(key[:])
 	var writers [8]*replayStore
 	if b.N > deviceLimit*len(writers) {
-		b.Skip("use -benchtime=512x")
+		b.Skip("each writer has a 512-record budget, use -benchtime=512x")
 	}
 	for i := range writers {
 		c, err := connectStore(peers[i%len(peers)], key)

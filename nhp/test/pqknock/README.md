@@ -462,7 +462,7 @@ op=$("$lab" request "$work/agent" "$work/site-r/public" 127.0.0.1:39601 demo) &&
 
 The same receiver public file works on all its replicas. Protect each
 receiver private key and keep all policy snapshots consistent. Use fresh
-keys for the replica deployment. The `replica-private` file has a distinct
+keys for the replica deployment. The `replica-private-v2` file has a distinct
 checksum. Missing configuration cannot silently open a local journal.
 Unset `PQKNOCK_ETCD` to run the original local mode with local keys.
 

@@ -620,3 +620,48 @@ grant deadline remains in force. A two-second wait for the next record
 ends the session. Losing a record ends the exchange without retry.
 Active sessions use local memory and do not migrate on failover.
 An existing session may continue until its deadline during store loss.
+
+### Connect a local client to a private TCP or UDP service
+
+Use dedicated, trusted network namespaces at both ends. The first local
+client to connect or send a datagram gets the session. Other processes on
+the agent host could take that slot. Processes on the service host can
+connect directly to the loopback service. Do not use shared hosts or
+publish either local port. Keep application authentication enabled.
+
+For this example, use a private TCP service on 127.0.0.1:8080. Use a
+new AC key, issuer and a policy containing only permissions for `demo`.
+Start the AC and then the gateway as in the replica example. On the AC
+replace the controller command with the following command.
+
+```sh
+"$lab" port "$work/ac-r" "$work/issuer/public" "$work/ac-policy" \
+  127.0.0.1:39501 demo tcp 127.0.0.1:8080
+```
+
+On the agent, request a grant. Use it for one local TCP client.
+
+```sh
+op=$("$lab" request "$work/agent" "$work/site-r/public" 127.0.0.1:39601 demo) &&
+  "$lab" forward "$work/agent" "$work/ac-r/public" 127.0.0.1:39501 \
+  demo "$op" tcp 127.0.0.1:18080
+```
+
+Connect the client to 127.0.0.1:18080 within 30 seconds. The agent reads
+the connection and exchanges encrypted records through the AC's existing
+UDP port. The first knock still contains one 1,200-byte UDP payload. The
+proof and application traffic are separate. On different hosts replace
+the gateway and AC listener addresses with private IPs. Keep the target
+and the agent bind on loopback.
+
+For UDP, configure a separate resource for the UDP service. Use `udp` on
+both ends. The first local datagram pins its source address and port.
+UDP messages can contain 0 through 1,024 bytes. An oversized datagram
+ends the session. Two seconds of application inactivity closes UDP.
+
+This is a short-lived lab transport. A TCP stream can span many records
+and supports a half-close. Each step exchanges one record per direction.
+The agent polls when idle, so even a quiet session generates traffic.
+Loss or a timeout can interrupt the stream. No automatic retransmission,
+migration, long-lived tunnel or delivery guarantee is provided. The
+original grant deadline and the 65,536-step limit both apply.

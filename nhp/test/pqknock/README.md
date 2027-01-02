@@ -506,10 +506,9 @@ The service must listen only on that socket. Use a private parent directory owne
 controller account with mode 0700. Protect its ancestors against changes. Never expose an alternate
 TCP listener. Anyone with direct socket access can bypass the controller.
 
-Use a dedicated AC key and issuer for this resource. Every rule on that
-AC must name exactly the configured resource. Use identical service
-bindings and policy on all AC replicas. The gateway configuration and
-the first knock do not change.
+Use a dedicated AC key and issuer for the private services. Use identical
+service bindings and policy on all AC replicas. In single-resource mode
+every AC rule must name that resource. The first knock stays the same.
 
 Start the private service first. Give the controller the absolute socket
 path. For example, in the replica setup above use this command on AC 2
@@ -531,7 +530,7 @@ op=$("$lab" request "$work/agent" "$work/site-r/public" 127.0.0.1:39601 demo) &&
 Check the exit status before using the output. The AC verifies the
 mode-5 request, device policy and exact grant. It durably reserves the
 use before any backend call. The caller cannot choose an HTTP host,
-method, header, socket or path. The AC sends `GET /` with Host
+method, header, socket or path. The single-resource AC sends `GET /` with Host
 `resource.local`. It accepts only an unencoded 200 response up to 1,024
 bytes and never follows redirects. There are eight pending read slots.
 The deadline is the earlier of grant expiry and 500 ms after dispatch.
@@ -546,3 +545,42 @@ a failed or lost read consumes the grant. There is no automatic retry.
 This is a limited application gateway. It does not change host firewall
 rules or support arbitrary TCP sessions. The formal model does not yet
 cover the protected response body.
+
+### Read several private services through one controller
+
+Use the same agent and gateway commands. Give each operation a stable
+resource name and a fixed path. For example, both devices can read the
+summary. Only the first device can read status. Use these permissions
+on the gateway and the AC. Paths to device public files are relative to
+each policy file.
+
+```text
+device/public summary
+device/public status
+other/public summary
+```
+
+Start both services in private directories first. In place of the
+single-resource command, give the AC one group of three arguments per
+resource. Each group contains the resource name, absolute Unix socket
+path and literal HTTP GET path.
+
+```sh
+"$lab" resources "$work/ac-r" "$work/issuer/public" "$work/ac-policy" 127.0.0.1:39502 \
+  summary "$work/a/service.sock" /v1/summary \
+  status "$work/b/service.sock" /health
+```
+
+The GET path must be a clean absolute path of at most 1,024 bytes.
+Use ASCII letters, digits, slash, dash, dot, underscore and tilde.
+Queries, escapes, repeated slashes and dot segments are invalid.
+Each resource in the AC policy must have exactly one route. Unused
+routes stop startup. The controller selects the route from the verified
+device and resource reference. A grant for one route cannot authorize
+a different one. All routes share the same eight pending read slots,
+time limit, fixed Host and response size limit.
+
+The grant covers the resource name. It does not contain the local socket
+or path. Assign a new resource name when the operation changes. Never
+reassign a live name to a different operation. Treat all processes with
+the controller's user ID as trusted. They can access its sockets directly.

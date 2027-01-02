@@ -21,6 +21,7 @@ func BenchmarkUDP(b *testing.B) {
 		}
 		for _, clients := range []int{1, 4} {
 			b.Run(fmt.Sprintf("%s/%d", name, clients), func(b *testing.B) {
+				// Bound the gateway, AC grant and AC use windows even for one worker.
 				if b.N > deviceLimit {
 					b.Skip("run with -benchtime=256x")
 				}
@@ -36,6 +37,17 @@ func BenchmarkUDP(b *testing.B) {
 }
 
 func measureUDP(b *testing.B, lab acFixture, dir string, mode byte, clients int) {
+	agents := []string{lab.phone, lab.laptop}
+	for len(agents) < clients {
+		agent := filepath.Join(b.TempDir(), "agent")
+		if e := Keygen(agentRole, agent); e != nil {
+			b.Fatal(e)
+		}
+		if e := lab.rules.add(filepath.Join(agent, "public"), "demo"); e != nil {
+			b.Fatal(e)
+		}
+		agents = append(agents, agent)
+	}
 	acFile := filepath.Join(lab.ac, "public")
 	var s *server
 	var err error
@@ -55,23 +67,27 @@ func measureUDP(b *testing.B, lab acFixture, dir string, mode byte, clients int)
 	}
 	s.check.mode = mode
 	address := startReceiver(b, s)
-	open := func(file, role string) *link {
-		l, e := openLink(lab.phone, agentRole, file, role)
+	open := func(agent, file, role string) *link {
+		l, e := openLink(agent, agentRole, file, role)
 		if e != nil {
 			b.Fatal(e)
 		}
 		b.Cleanup(l.clear)
 		return l
 	}
-	gateway := open(filepath.Join(dir, "public"), serverRole)
-	var direct *link
-	if mode == access {
-		direct = open(acFile, acRole)
+	gateways := make([]*link, clients)
+	directLinks := make([]*link, clients)
+	for i, agent := range agents[:clients] {
+		gateways[i] = open(agent, filepath.Join(dir, "public"), serverRole)
+		if mode == access {
+			directLinks[i] = open(agent, acFile, acRole)
+		}
 	}
 	sample := make([]time.Duration, b.N)
 	var group sync.WaitGroup
 	b.ResetTimer()
 	for worker := range clients {
+		gateway, direct := gateways[worker], directLinks[worker]
 		group.Go(func() {
 			for j := worker; j < len(sample); j += clients {
 				start := time.Now()

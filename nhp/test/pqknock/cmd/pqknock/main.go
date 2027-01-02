@@ -43,6 +43,12 @@ func main() {
 		err = pqknock.ServeController(args[1], args[2], args[3], args[4])
 	case len(args) == 7 && args[0] == "resource":
 		err = pqknock.ServeResource(args[1], args[2], args[3], args[4], args[5], args[6])
+	case len(args) >= 8 && (len(args)-5)%3 == 0 && args[0] == "resources":
+		var routes []pqknock.Route
+		for i := 5; i < len(args); i += 3 {
+			routes = append(routes, pqknock.Route{Name: args[i], Socket: args[i+1], Path: args[i+2]})
+		}
+		err = pqknock.ServeResources(args[1], args[2], args[3], args[4], routes...)
 	case len(args) == 6 && args[0] == "fetch":
 		var body []byte
 		body, err = pqknock.Fetch(args[1], args[2], args[3], args[4], args[5])
@@ -63,6 +69,7 @@ func main() {
        pqknock gateway SERVER_DIR POLICY IP:PORT ISSUER_DIR AC_PUBLIC AC_IP:PORT
        pqknock controller AC_DIR ISSUER_PUBLIC POLICY IP:PORT
        pqknock resource AC_DIR ISSUER_PUBLIC POLICY IP:PORT RESOURCE ABSOLUTE_SOCKET
+       pqknock resources AC_DIR ISSUER_PUBLIC POLICY IP:PORT RESOURCE ABSOLUTE_SOCKET GET_PATH [RESOURCE ABSOLUTE_SOCKET GET_PATH ...]
        pqknock use|fetch AGENT_DIR AC_PUBLIC IP:PORT RESOURCE OPERATION`)
 		os.Exit(2)
 	}

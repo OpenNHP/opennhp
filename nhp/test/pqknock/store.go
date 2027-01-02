@@ -4,6 +4,7 @@ package pqknock
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -193,6 +194,15 @@ func (s *replayShard) claim(id replayID, grant *replayID, issuing bool, clock fu
 		}
 		if r.Succeeded {
 			return end, nil
+		}
+		// Only a confirmed compare conflict can retry. Spread competing
+		// writers over 0 to 10.2 ms without extending the original deadline.
+		var jitter [1]byte
+		rand.Read(jitter[:])
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(time.Duration(jitter[0]) * 40 * time.Microsecond):
 		}
 	}
 }

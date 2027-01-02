@@ -131,23 +131,34 @@ func (s *server) admit(v *verified, now int64) (bool, error) {
 // Use proves possession of the same agent key for a separate protected
 // operation. Knowing the local request ID is insufficient.
 func Use(dir, acFile, address, resource, operation string) error {
+	_, err := redeemGrant(dir, acFile, address, resource, operation, redeem)
+	return err
+}
+
+// Fetch uses one grant for a bounded read of the operator-selected service.
+func Fetch(dir, acFile, address, resource, operation string) ([]byte, error) {
+	return redeemGrant(dir, acFile, address, resource, operation, fetch)
+}
+
+func redeemGrant(dir, acFile, address, resource, operation string, mode byte) ([]byte, error) {
 	var op [16]byte
 	if len(operation) != 2*len(op) {
-		return errors.New("expected 32 hexadecimal digits")
+		return nil, errors.New("expected 32 hexadecimal digits")
 	}
 	if _, err := hex.Decode(op[:], []byte(operation)); err != nil {
-		return err
+		return nil, err
 	}
 	peer, err := openLink(dir, agentRole, acFile, acRole)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer peer.clear()
 	cmd, ok := command(labRequest(peer.from, resource), time.Now().Unix()+60)
 	if !ok {
-		return errors.New("invalid access request")
+		return nil, errors.New("invalid access request")
 	}
-	cmd[3] = redeem
+	cmd[3] = mode
 	copy(cmd[8:24], op[:])
-	return peer.send(address, cmd, 2*time.Second)
+	packet, answer := encapsulate(cmd, peer.from, peer.to, peer.ek, peer.shared)
+	return exchangeResult(address, packet, answer, 2*time.Second)
 }

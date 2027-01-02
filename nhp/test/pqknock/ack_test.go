@@ -6,6 +6,8 @@ import (
 	"testing"
 )
 
+func (r *reply) confirms(b []byte, now int64) bool { _, ok := r.decode(b, now); return ok }
+
 func TestOnlyTheExactRequestCanBeConfirmed(t *testing.T) {
 	var agent, site publicKey
 	var ss secret
@@ -42,5 +44,32 @@ func TestOnlyTheExactRequestCanBeConfirmed(t *testing.T) {
 	ack[0] ^= 1
 	if expect.confirms(ack, 950) {
 		t.Fatal("accepted modified ACK")
+	}
+}
+
+func TestProtectedResult(t *testing.T) {
+	cmd := newCommand(t, 1000)
+	cmd[3] = fetch
+	key := make([]byte, 32)
+	rand.Read(key)
+	r := newReply(cmd, key, key, []byte("bound"), []byte("request"))
+	body := bytes.Repeat([]byte{7}, maxBody)
+	packet := r.sealBody(body)
+	if len(packet) != 1094 || bytes.Contains(packet, body) || r.sealBody(append(body, 8)) != nil {
+		t.Fatal("invalid protected size")
+	}
+	if data, ok := r.decode(packet, 950); !ok || !bytes.Equal(data, body) {
+		t.Fatal("incorrect protected result")
+	}
+	if r.confirms(r.seal(), 950) || r.confirms(packet, 1000) {
+		t.Fatal("accepted empty ACK or stale data")
+	}
+	changed := newReply(cmd, key, key, []byte("bound"), []byte("other"))
+	if changed.confirms(packet, 950) {
+		t.Fatal("wrong request")
+	}
+	packet[len(packet)-1] ^= 1
+	if r.confirms(packet, 950) {
+		t.Fatal("accepted tampered data")
 	}
 }

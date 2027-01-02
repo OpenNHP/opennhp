@@ -41,6 +41,15 @@ func main() {
 		}
 	case len(args) == 5 && args[0] == "controller":
 		err = pqknock.ServeController(args[1], args[2], args[3], args[4])
+	case len(args) == 7 && args[0] == "resource":
+		err = pqknock.ServeResource(args[1], args[2], args[3], args[4], args[5], args[6])
+	case len(args) == 6 && args[0] == "fetch":
+		var body []byte
+		body, err = pqknock.Fetch(args[1], args[2], args[3], args[4], args[5])
+		if err == nil {
+			_, err = os.Stdout.Write(body)
+			clear(body)
+		}
 	case len(args) == 6 && args[0] == "use":
 		err = pqknock.Use(args[1], args[2], args[3], args[4], args[5])
 		if err == nil {
@@ -53,7 +62,8 @@ func main() {
        pqknock serve-policy|serve-ack SERVER_DIR POLICY IP:PORT
        pqknock gateway SERVER_DIR POLICY IP:PORT ISSUER_DIR AC_PUBLIC AC_IP:PORT
        pqknock controller AC_DIR ISSUER_PUBLIC POLICY IP:PORT
-       pqknock use AGENT_DIR AC_PUBLIC IP:PORT RESOURCE OPERATION`)
+       pqknock resource AC_DIR ISSUER_PUBLIC POLICY IP:PORT RESOURCE ABSOLUTE_SOCKET
+       pqknock use|fetch AGENT_DIR AC_PUBLIC IP:PORT RESOURCE OPERATION`)
 		os.Exit(2)
 	}
 	if err != nil {

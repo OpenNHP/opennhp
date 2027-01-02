@@ -495,3 +495,52 @@ workers reached 477 and 180 respectively. The median four-worker p95
 for grant and use was 33 ms. These short runs use one active gateway
 and one active AC. They exclude initial static key agreement and do
 not measure geographic replication.
+
+### Enforce a private resource read
+
+Use the `resource` listener instead of `controller` to protect a real
+service. It supports one read-only HTTP GET on a Unix socket per grant.
+The service must listen only on that socket. Use a private parent directory owned by the
+controller account with mode 0700. Protect its ancestors against changes. Never expose an alternate
+TCP listener. Anyone with direct socket access can bypass the controller.
+
+Use a dedicated AC key and issuer for this resource. Every rule on that
+AC must name exactly the configured resource. Use identical service
+bindings and policy on all AC replicas. The gateway configuration and
+the first knock do not change.
+
+Start the private service first. Give the controller the absolute socket
+path. For example, in the replica setup above use this command on AC 2
+and repeat on AC 1 with its own port.
+
+```sh
+"$lab" resource "$work/ac-r" "$work/issuer/public" "$work/ac-policy" \
+  127.0.0.1:39502 demo "$work/service.sock"
+```
+
+Run the two operations on the agent. The first gets a confirmed grant.
+The second proves possession of the same device key to the AC.
+
+```sh
+op=$("$lab" request "$work/agent" "$work/site-r/public" 127.0.0.1:39601 demo) &&
+  "$lab" fetch "$work/agent" "$work/ac-r/public" 127.0.0.1:39502 demo "$op" >result
+```
+
+Check the exit status before using the output. The AC verifies the
+mode-5 request, device policy and exact grant. It durably reserves the
+use before any backend call. The caller cannot choose an HTTP host,
+method, header, socket or path. The AC sends `GET /` with Host
+`resource.local`. It accepts only an unencoded 200 response up to 1,024
+bytes and never follows redirects. There are eight pending read slots.
+The deadline is the earlier of grant expiry and 500 ms after dispatch.
+The agent waits up to two seconds. The controller reports backend errors
+locally at most once per minute without printing the body or device ID.
+
+A successful read returns one encrypted 1,094-byte UDP payload containing
+the exact command, two-byte length, body and padding. It uses a separate
+response key purpose bound to the fetch packet. An ACK cannot substitute
+for a response. Denials and backend failures remain silent. Once reserved,
+a failed or lost read consumes the grant. There is no automatic retry.
+This is a limited application gateway. It does not change host firewall
+rules or support arbitrary TCP sessions. The formal model does not yet
+cover the protected response body.

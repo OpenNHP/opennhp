@@ -111,42 +111,47 @@ func (l *link) send(address string, cmd [commandSize]byte, timeout time.Duration
 }
 
 func exchange(address string, p []byte, answer *reply, timeout time.Duration) error {
+	_, err := exchangeResult(address, p, answer, timeout)
+	return err
+}
+
+func exchangeResult(address string, p []byte, answer *reply, timeout time.Duration) ([]byte, error) {
 	family, addr, err := endpoint(address)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(p) != packetSize {
-		return errors.New("incorrect packet size")
+		return nil, errors.New("incorrect packet size")
 	}
 	sock, err := net.DialUDP(family, nil, addr)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer sock.Close()
 	if err = noFragment(sock, family); err != nil {
-		return err
+		return nil, err
 	}
 	if err = sock.SetDeadline(time.Now().Add(timeout)); err != nil {
-		return err
+		return nil, err
 	}
 	n, err := sock.Write(p)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if n != packetSize {
-		return errors.New("short UDP write")
+		return nil, errors.New("short UDP write")
 	}
 	if answer == nil {
-		return nil
+		return nil, nil
 	}
-	var response [ackSize + 1]byte
+	var response [dataSize + 1]byte
 	for {
 		size, readErr := sock.Read(response[:])
 		if readErr != nil {
-			return readErr
+			return nil, readErr
 		}
-		if answer.confirms(response[:size], time.Now().Unix()) {
-			return nil
+		if body, ok := answer.decode(response[:size], time.Now().Unix()); ok {
+			return body, nil
 		}
 	}
 }

@@ -49,6 +49,10 @@ func main() {
 			routes = append(routes, pqknock.Route{Name: args[i], Socket: args[i+1], Path: args[i+2]})
 		}
 		err = pqknock.ServeResources(args[1], args[2], args[3], args[4], routes...)
+	case len(args) == 8 && args[0] == "port":
+		err = pqknock.ServePort(args[1], args[2], args[3], args[4], args[5], args[6], args[7])
+	case len(args) == 8 && args[0] == "forward":
+		err = pqknock.ForwardPort(args[1], args[2], args[3], args[4], args[5], args[6], args[7])
 	case len(args) == 6 && args[0] == "fetch":
 		var body []byte
 		body, err = pqknock.Fetch(args[1], args[2], args[3], args[4], args[5])
@@ -70,6 +74,8 @@ func main() {
        pqknock controller AC_DIR ISSUER_PUBLIC POLICY IP:PORT
        pqknock resource AC_DIR ISSUER_PUBLIC POLICY IP:PORT RESOURCE ABSOLUTE_SOCKET
        pqknock resources AC_DIR ISSUER_PUBLIC POLICY IP:PORT RESOURCE ABSOLUTE_SOCKET GET_PATH [RESOURCE ABSOLUTE_SOCKET GET_PATH ...]
+       pqknock port AC_DIR ISSUER_PUBLIC POLICY IP:PORT RESOURCE tcp|udp LOOPBACK_TARGET
+       pqknock forward AGENT_DIR AC_PUBLIC IP:PORT RESOURCE OPERATION tcp|udp LOOPBACK_BIND
        pqknock use|fetch AGENT_DIR AC_PUBLIC IP:PORT RESOURCE OPERATION`)
 		os.Exit(2)
 	}

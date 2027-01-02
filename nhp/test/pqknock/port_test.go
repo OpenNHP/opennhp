@@ -14,6 +14,7 @@ import (
 
 type portFixture struct {
 	agent, public, address, op string
+	request                    func() string
 }
 
 func labPort(t *testing.T, network, target string) portFixture {
@@ -34,11 +35,15 @@ func labPort(t *testing.T, network, target string) portFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	op, err := Request(lab.phone, filepath.Join(gw, "public"), startReceiver(t, s), "demo")
-	if err != nil {
-		t.Fatal(err)
+	gateway := startReceiver(t, s)
+	request := func() string {
+		op, e := Request(lab.phone, filepath.Join(gw, "public"), gateway, "demo")
+		if e != nil {
+			t.Fatal(e)
+		}
+		return op
 	}
-	return portFixture{lab.phone, public, address, op}
+	return portFixture{lab.phone, public, address, request(), request}
 }
 
 func TestPortAdmission(t *testing.T) {
@@ -130,5 +135,61 @@ func TestPortAdmission(t *testing.T) {
 	}
 	if _, _, err = service.ReadFromUDP(buf[:]); !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatal("repeated service call", err)
+	}
+}
+
+// Prepare every proof before opening the first session. This keeps key
+// agreement outside the two-second idle window.
+func TestPortCapacity(t *testing.T) {
+	f := labPort(t, "tcp", "127.0.0.1:1")
+	var packets [9][]byte
+	var answers [9]*reply
+	for i := range packets {
+		id := f.op
+		if i != 0 {
+			id = f.request()
+		}
+		p, r, err := buildProof(f.agent, f.public, "demo", id, stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		packets[i], answers[i] = p, r
+	}
+	for i := range 8 {
+		sock, err := dialPeer(f.address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { sock.Close() })
+		if _, err = exchangeOn(sock, packets[i], answers[i], time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	last, err := dialPeer(f.address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer last.Close()
+	if _, err = exchangeOn(last, packets[8], answers[8], 150*time.Millisecond); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatal("ninth proof was not dropped", err)
+	}
+	time.Sleep(2 * time.Second)
+	if _, err = exchangeOn(last, packets[8], answers[8], time.Second); err != nil {
+		t.Fatal("capacity rejection spent the grant", err)
+	}
+}
+
+func TestPortClosedStream(t *testing.T) {
+	p := portIO{mode: stream, expiry: time.Now().Add(time.Minute)}
+	if p.apply(record{kind: payload}) == nil {
+		t.Fatal("empty stream write")
+	}
+	p.gotFIN = true
+	if p.apply(record{payload, []byte("late")}) == nil {
+		t.Fatal("data after FIN")
+	}
+	p.expiry = time.Now().Add(-time.Second)
+	if !errors.Is(p.apply(record{kind: poll}), os.ErrDeadlineExceeded) {
+		t.Fatal("expired stream accepted a poll")
 	}
 }

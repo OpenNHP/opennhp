@@ -498,6 +498,8 @@ not measure geographic replication.
 
 ### Enforce a private resource read
 
+Use the [four-host exercise](HOSTS.md) for provisioning and checks.
+
 Use the `resource` listener instead of `controller` to protect a real
 service. It supports one read-only HTTP GET on a Unix socket per grant.
 The service must listen only on that socket. Use a private parent directory owned by the

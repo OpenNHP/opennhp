@@ -46,6 +46,15 @@ func TestPrivateResource(t *testing.T) {
 	go func() { _ = srv.Serve(l) }()
 	t.Cleanup(func() { srv.Close() })
 	issuer := filepath.Join(lab.issuer, "public")
+	if err = os.Chmod(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = resourceController(lab.ac, issuer, lab.rules, "demo", path); err == nil {
+		t.Fatal("accepted exposed socket directory")
+	}
+	if err = os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
 	if _, err = resourceController(lab.ac, issuer, lab.rules, "other", path); err == nil {
 		t.Fatal("accepted a different resource")
 	}

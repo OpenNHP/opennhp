@@ -500,8 +500,8 @@ not measure geographic replication.
 
 Use the `resource` listener instead of `controller` to protect a real
 service. It supports one read-only HTTP GET on a Unix socket per grant.
-The service must listen only on that socket. Use a directory that only
-the operator and the controller can access. Never expose an alternate
+The service must listen only on that socket. Use a private parent directory owned by the
+controller account with mode 0700. Protect its ancestors against changes. Never expose an alternate
 TCP listener. Anyone with direct socket access can bypass the controller.
 
 Use a dedicated AC key and issuer for this resource. Every rule on that
@@ -533,6 +533,8 @@ method, header, socket or path. The AC sends `GET /` with Host
 `resource.local`. It accepts only an unencoded 200 response up to 1,024
 bytes and never follows redirects. There are eight pending read slots.
 The deadline is the earlier of grant expiry and 500 ms after dispatch.
+The agent waits up to two seconds. The controller reports backend errors
+locally at most once per minute without printing the body or device ID.
 
 A successful read returns one encrypted 1,094-byte UDP payload containing
 the exact command, two-byte length, body and padding. It uses a separate

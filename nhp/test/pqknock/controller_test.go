@@ -17,7 +17,7 @@ type acFixture struct {
 	rules                     policy
 }
 
-func labAC(t *testing.T) acFixture {
+func labAC(t testing.TB) acFixture {
 	t.Helper()
 	root := t.TempDir()
 	lab := acFixture{filepath.Join(root, "issuer"), filepath.Join(root, "ac"), filepath.Join(root, "phone"), filepath.Join(root, "laptop"), make(policy)}

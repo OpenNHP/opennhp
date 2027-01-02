@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-func startReceiver(t *testing.T, s *server) string {
+func startReceiver(t testing.TB, s *server) string {
 	t.Helper()
 	sock, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {

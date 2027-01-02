@@ -374,13 +374,13 @@ durability. The replay limits still apply across the full expiry window.
 ### Shared replay store
 
 The experimental etcd store coordinates receivers that share a fresh
-receiver key. Each receiver key has its own namespace. The root stores
+receiver key. Each receiver key has its own namespace. Each of 16 shards stores
 the last accepted or collected time and the live count. The operation
 index stores deadlines under owner and operation ID. A second index
 orders the same records by expiry. No private keys or commands go to
 etcd. Treat the identifiers, times and access patterns as sensitive.
 
-A claim reads the root, expired entries, operation, device count and
+A claim reads its shard root, expired entries, operation, device count and
 optional grant in one snapshot. It writes the new record, expiry index
 and root only if the root revision is unchanged. Every change advances
 that revision. Concurrent writers reread on a conflict. Grant use checks
@@ -390,10 +390,27 @@ An uncertain write may consume a request without confirming it.
 Collection runs before a new reservation and removes at most 32 expired
 records per transaction. The clock floor prevents admission after a
 rollback past a committed update. A large expiry burst can take several
-requests to drain. The same 512 per owner and 65,536 total limits apply.
+requests to drain. Each shard permits 4,096 records and 512 per owner.
+The aggregate ceiling is 65,536. A busy shard can fill while others
+have space. All operations for one authenticated device, including
+its issuer grants and uses, select the same shard by the low four bits
+of the device locator's first byte. Selection is independent of the
+operation ID and the requested resource. Only trusted devices enter
+the policy. Deliberately concentrated keys can still cause contention.
 The 500 ms budget covers all reads, writes, conflicts and collection for
-one request. All writers for one key contend on its root. Replication
-provides a shared decision and does not multiply write throughput.
+one request. Writers for other shards no longer invalidate the snapshot.
+The v2 store requires fresh receiver keys. Never mix versions or reuse
+a v1 namespace. Publish the new receiver public files on a trusted path.
+Agent keys stay unchanged. A missing shard blocks startup.
+
+Use `-bench BenchmarkContention -benchtime=512x -count=3 -run '^$'`
+with the tagged tests and a disposable cluster. Eight concurrent clients
+write 64 records each. The synthetic device IDs select distinct shards.
+On three etcd 3.6.8 members on one Linux ARM64 host, median throughput
+rose from 634 to 2,366 commits/s and median p95 fell from 33.4 to 5.3 ms.
+The baseline at 250aaa27 used the same harness with the original claim
+method. This measures store commits alone. It excludes packet processing,
+cross-host latency and contention within a single shard.
 
 Use only a disposable cluster and trusted loopback endpoints. Set
 `PQKNOCK_TEST_ETCD` to a comma-separated list of numeric IP:port pairs
@@ -445,7 +462,7 @@ op=$("$lab" request "$work/agent" "$work/site-r/public" 127.0.0.1:39601 demo) &&
 
 The same receiver public file works on all its replicas. Protect each
 receiver private key and keep all policy snapshots consistent. Use fresh
-keys for the replica deployment. The `replica-private` file has a distinct
+keys for the replica deployment. The `replica-private-v2` file has a distinct
 checksum. Missing configuration cannot silently open a local journal.
 Unset `PQKNOCK_ETCD` to run the original local mode with local keys.
 

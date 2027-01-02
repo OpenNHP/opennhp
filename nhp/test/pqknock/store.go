@@ -22,7 +22,22 @@ type replayStore struct {
 	root   string
 }
 
-const storeTimeout = 500 * time.Millisecond
+const (
+	storeTimeout = 500 * time.Millisecond
+	shardCount   = 16
+	shardLimit   = journalLimit / shardCount
+)
+
+type replayShard struct {
+	client *etcd.Client
+	root   string
+}
+
+// Choose only from the pinned device. Grants and uses must serialize on
+// the same revision even though the issuer has a separate quota.
+func (s *replayStore) forDevice(device locator) *replayShard {
+	return &replayShard{s.client, fmt.Sprintf("%s/%02x", s.root, device[0]%shardCount)}
+}
 
 // Trust only a local lab member. Remote cluster administration and
 // transport are outside the UDP experiment.
@@ -40,14 +55,21 @@ func connectStore(address string, key publicKey) (*replayStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &replayStore{client: c, root: fmt.Sprintf("/opennhp/lab/replay/v1/%x", journalHeader(key))}, nil
+	return &replayStore{client: c, root: fmt.Sprintf("/opennhp/lab/replay/v2/%x", journalHeader(key))}, nil
 }
 
 // Only key generation can initialize the root. Admission never creates it.
 func (s *replayStore) initialize() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	r, err := s.client.Txn(ctx).If(etcd.Compare(etcd.Version(s.root), "=", 0)).Then(etcd.OpPut(s.root, "0/0")).Commit()
+	var checks []etcd.Cmp
+	var writes []etcd.Op
+	for i := range shardCount {
+		root := s.forDevice(locator{byte(i)}).root
+		checks = append(checks, etcd.Compare(etcd.Version(root), "=", 0))
+		writes = append(writes, etcd.OpPut(root, "0/0"))
+	}
+	r, err := s.client.Txn(ctx).If(checks...).Then(writes...).Commit()
 	if err != nil {
 		return err
 	}
@@ -57,7 +79,7 @@ func (s *replayStore) initialize() error {
 	return nil
 }
 
-func (s *replayStore) record(id replayID) string {
+func (s *replayShard) record(id replayID) string {
 	return s.root + "/id/" + hex.EncodeToString(id[:])
 }
 
@@ -65,7 +87,7 @@ func state(value []byte) (int64, int64, error) {
 	a, b, _ := strings.Cut(string(value), "/")
 	last, e1 := strconv.ParseInt(a, 10, 64)
 	count, e2 := strconv.ParseInt(b, 10, 64)
-	if e1 != nil || e2 != nil || last < 0 || last > 1<<32-1 || count < 0 || count > journalLimit {
+	if e1 != nil || e2 != nil || last < 0 || last > 1<<32-1 || count < 0 || count > shardLimit {
 		return 0, 0, errors.New("invalid replay state")
 	}
 	return last, count, nil
@@ -73,7 +95,7 @@ func state(value []byte) (int64, int64, error) {
 
 // A non-nil grant is a prerequisite for a device use. Return the actual
 // deadline for the caller's final check, or zero for a rejected request.
-func (s *replayStore) claim(id replayID, grant *replayID, issuing bool, clock func() int64, expiry int64) (int64, error) {
+func (s *replayShard) claim(id replayID, grant *replayID, issuing bool, clock func() int64, expiry int64) (int64, error) {
 	now := clock()
 	if (issuing && grant != nil) || now < 0 || expiry <= now || expiry > 1<<32-1 || expiry-now > lifetime {
 		return 0, nil
@@ -139,7 +161,7 @@ func (s *replayStore) claim(id replayID, grant *replayID, issuing bool, clock fu
 			}
 			continue
 		}
-		if count >= journalLimit || results[2].GetResponseRange().Count != 0 || results[3].GetResponseRange().Count >= deviceLimit {
+		if count >= shardLimit || results[2].GetResponseRange().Count != 0 || results[3].GetResponseRange().Count >= deviceLimit {
 			return 0, nil
 		}
 		end := expiry
@@ -178,13 +200,22 @@ func (s *replayStore) claim(id replayID, grant *replayID, issuing bool, clock fu
 func (s *replayStore) ready() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	r, err := s.client.Get(ctx, s.root)
+	var reads []etcd.Op
+	for i := range shardCount {
+		reads = append(reads, etcd.OpGet(s.forDevice(locator{byte(i)}).root))
+	}
+	r, err := s.client.Txn(ctx).Then(reads...).Commit()
 	if err != nil {
 		return err
 	}
-	if len(r.Kvs) != 1 {
-		return errors.New("missing replay namespace")
+	for _, resp := range r.Responses {
+		rows := resp.GetResponseRange().Kvs
+		if len(rows) != 1 {
+			return errors.New("missing replay shard")
+		}
+		if _, _, err = state(rows[0].Value); err != nil {
+			return err
+		}
 	}
-	_, _, err = state(r.Kvs[0].Value)
-	return err
+	return nil
 }

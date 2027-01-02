@@ -21,7 +21,7 @@ func TestStoreInputs(t *testing.T) {
 			t.Fatalf("accepted %q", bad)
 		}
 	}
-	for _, bad := range []string{"-1/0", "0/65537", "42", "1/-1", "x/y", "4294967296/1"} {
+	for _, bad := range []string{"-1/0", "0/4097", "42", "1/-1", "x/y", "4294967296/1"} {
 		if _, _, err := state([]byte(bad)); err == nil {
 			t.Fatalf("accepted %q", bad)
 		}
@@ -54,25 +54,26 @@ func TestSharedClaims(t *testing.T) {
 		t.Cleanup(func() { s.client.Close() })
 		return s
 	}
-	a, b := connect(peers[0]), connect(peers[len(peers)-1])
+	first, peer := connect(peers[0]), connect(peers[len(peers)-1])
+	a, b := first.forDevice(locator{}), peer.forDevice(locator{})
 	grant, use := replayID{1}, replayID{2}
 	if end, err := a.claim(grant, nil, true, fixed(100), 160); err == nil || end != 0 {
 		t.Fatal("initialized during admission")
 	}
-	if err := a.initialize(); err != nil {
+	if err := first.initialize(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
-		if _, err := a.client.Delete(ctx, a.root, etcd.WithPrefix()); err != nil {
+		if _, err := a.client.Delete(ctx, first.root, etcd.WithPrefix()); err != nil {
 			t.Error(err)
 		}
 	})
-	if err := b.initialize(); err == nil {
+	if err := peer.initialize(); err == nil {
 		t.Fatal("reset a live namespace")
 	}
-	expect := func(s *replayStore, id replayID, required *replayID, now, expiry, want int64) {
+	expect := func(s *replayShard, id replayID, required *replayID, now, expiry, want int64) {
 		t.Helper()
 		got, err := s.claim(id, required, id == grant, fixed(now), expiry)
 		if err != nil || got != want {
@@ -85,7 +86,7 @@ func TestSharedClaims(t *testing.T) {
 		out := make(chan int64, 16)
 		var wg sync.WaitGroup
 		for i := range cap(out) {
-			store := []*replayStore{a, b}[i%2]
+			store := []*replayShard{a, b}[i%2]
 			wg.Go(func() {
 				got, err := store.claim(id, required, id == grant, fixed(100), expiry)
 				if err != nil {
@@ -113,7 +114,7 @@ func TestSharedClaims(t *testing.T) {
 	expect(b, use, &grant, 100, 159, 0)
 	race(use, &grant, 170)
 	expect(a, replayID{6}, &use, 100, 170, 0)
-	fresh := connect(peers[0])
+	fresh := connect(peers[0]).forDevice(locator{})
 	expect(fresh, use, &grant, 105, 170, 0)
 	for i := range 35 {
 		expect(a, replayID{3, 16: byte(i)}, nil, 105, 130, 130)
@@ -139,6 +140,11 @@ func TestSharedClaims(t *testing.T) {
 	}
 	expect(b, replayID{9, 18: 1}, nil, 160, 220, 0)
 	expect(b, replayID{10}, nil, 160, 220, 220)
+	other := peer.forDevice(locator{1})
+	if other.root == a.root || first.forDevice(locator{16}).root != a.root {
+		t.Fatal("incorrect shard selection")
+	}
+	expect(other, replayID{11}, nil, 120, 160, 160)
 	expect(a, replayID{9, 18: 1}, nil, 220, 280, 280)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -147,5 +153,14 @@ func TestSharedClaims(t *testing.T) {
 	}
 	if end, err := b.claim(replayID{7}, nil, false, fixed(222), 280); err == nil || end != 0 {
 		t.Fatal("accepted corrupt expiry index")
+	}
+	if err := peer.ready(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.client.Delete(ctx, a.root); err != nil {
+		t.Fatal(err)
+	}
+	if peer.ready() == nil || peer.initialize() == nil {
+		t.Fatal("accepted partial namespace")
 	}
 }

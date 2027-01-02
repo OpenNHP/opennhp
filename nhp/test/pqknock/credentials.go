@@ -22,7 +22,8 @@ const (
 	serverRole = "server"
 )
 
-const replicaFile = "replica-private"
+// The file name is covered by the checksum. A v1 binary cannot open a v2 key.
+const replicaFile = "replica-private-v2"
 
 // Keygen creates a new lab directory. Never replace a key or reset a journal.
 func Keygen(role, dir string) error {

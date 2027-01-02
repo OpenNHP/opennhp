@@ -25,6 +25,8 @@ func ServeController(dir, issuerFile, policyFile, address string) error {
 	return s.run(address)
 }
 
+type grantBucket struct{ issuer, device locator }
+
 func controller(dir, issuerFile string, rules policy) (*server, error) {
 	var issuer publicKey
 	raw, err := readKey(issuerFile, issuerRole, "public", len(issuer))
@@ -39,7 +41,7 @@ func controller(dir, issuerFile string, rules policy) (*server, error) {
 	// Only this issuer can commit grants, and only for resources that
 	// independently resolve to an authorized device on this controller.
 	allowed := make(map[[16]byte]common.AgentKnockMsg)
-	buckets := make(map[[16]byte]locator)
+	buckets := make(map[[16]byte]grantBucket)
 	for owner, device := range rules {
 		// One issuance budget per device across all of its resources. Keep
 		// this separate from the device's budget for consuming those grants.
@@ -49,7 +51,7 @@ func controller(dir, issuerFile string, rules policy) (*server, error) {
 				return nil, errors.New("ambiguous controller resource")
 			}
 			allowed[ref] = m
-			buckets[ref] = bucket
+			buckets[ref] = grantBucket{bucket, owner}
 		}
 	}
 	rules = maps.Clone(rules)
@@ -84,11 +86,11 @@ func (s *server) plan(v *verified, now int64) (*replayID, bool) {
 		if s.history != nil && s.history.seen[replayKey(issuer, v.operation)] > now {
 			return nil, false
 		}
-		v.agent = bucket
+		v.agent = bucket.issuer
 		return nil, true
 	}
 	id := grantID(v.agent, v.operation, v.resource)
-	grant := replayKey(bucket, id)
+	grant := replayKey(bucket.issuer, id)
 	if s.store != nil {
 		return &grant, true
 	}
@@ -114,7 +116,11 @@ func (s *server) admit(v *verified, now int64) (bool, error) {
 		return s.history.reserve(reservation, now)
 	}
 	issuing := s.check.issuer != nil && v.agent == *s.check.issuer
-	end, err := s.store.claim(replayKey(reservation.agent, reservation.operation), grant, issuing, func() int64 { return time.Now().Unix() }, reservation.expiry)
+	device := v.agent
+	if issuing {
+		device = s.grantBuckets[v.resource].device
+	}
+	end, err := s.store.forDevice(device).claim(replayKey(reservation.agent, reservation.operation), grant, issuing, func() int64 { return time.Now().Unix() }, reservation.expiry)
 	if err != nil || end == 0 {
 		return false, err
 	}

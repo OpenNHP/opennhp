@@ -51,7 +51,7 @@ type server struct {
 	history      *journal
 	store        *replayStore
 	gateway      *forwarder
-	grantBuckets map[[16]byte]locator
+	grantBuckets map[[16]byte]grantBucket
 }
 
 func (s *server) close() {

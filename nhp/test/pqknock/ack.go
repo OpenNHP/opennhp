@@ -13,6 +13,8 @@ const (
 	issue    byte = 3
 	redeem   byte = 4
 	fetch    byte = 5
+	stream   byte = 6
+	datagram byte = 7
 	maxBody       = 1024
 	dataSize      = ackSize + 2 + maxBody
 	ackSize       = commandSize + 12 + 16
@@ -24,6 +26,7 @@ type reply struct {
 	cipher     cipher.AEAD
 	transcript []byte
 	command    [commandSize]byte
+	records    *recordKeys
 }
 
 func newReply(cmd [commandSize]byte, static, fresh, bound, packet []byte) *reply {
@@ -39,7 +42,16 @@ func newReply(cmd [commandSize]byte, static, fresh, bound, packet []byte) *reply
 	if cmd[3] == fetch {
 		purpose = "resource-response"
 	}
-	return &reply{aead(input[:], transcript, purpose), transcript, cmd}
+	r := &reply{transcript: transcript, command: cmd}
+	if cmd[3] == stream || cmd[3] == datagram {
+		purpose = "port-ack"
+		r.records = &recordKeys{
+			toService: aead(input[:], transcript, "port-to-service"),
+			toAgent:   aead(input[:], transcript, "port-to-agent"),
+		}
+	}
+	r.cipher = aead(input[:], transcript, purpose)
+	return r
 }
 
 func (r *reply) seal() []byte {

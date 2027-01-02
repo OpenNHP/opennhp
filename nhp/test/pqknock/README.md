@@ -584,3 +584,20 @@ The grant covers the resource name. It does not contain the local socket
 or path. Assign a new resource name when the operation changes. Never
 reassign a live name to a different operation. Treat all processes with
 the controller's user ID as trusted. They can access its sockets directly.
+
+### Private port records
+
+The experimental controller proof reserves modes 6 and 7 for TCP and UDP.
+These modes do not change the initial 1,200-byte knock. A new proof uses
+the existing 1,200-byte envelope and a 68-byte ACK. Each proof derives
+three keys from its existing secrets and transcript. The ACK, agent
+records and controller records use separate HKDF labels.
+
+Each record carries an encrypted kind, a two-byte length and up to 1,024
+bytes with padding. The total UDP payload is 1,055 bytes. A poll carries
+no data. A payload can carry a zero-length datagram. A finish record
+closes one direction. The expected step number is authenticated with
+the record. Each direction may use steps 0 through 65,535 once, in order.
+The application must advance the step only after authentication, close
+on timeout and never retry an uncertain write. The record codec alone
+does not grant access or open any sockets. It has no formal proof.

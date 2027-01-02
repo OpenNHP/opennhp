@@ -368,3 +368,42 @@ this cost for each peer. Docker storage varied widely. For example, its
 four-worker grant runs ranged from 367 to 1,018 flows/s. Do not use these
 short runs to predict sustained capacity, network latency or real disk
 durability. The replay limits still apply across the full expiry window.
+
+### Shared replay store
+
+The experimental etcd store coordinates receivers that share a fresh
+receiver key. Each receiver key has its own namespace. The root stores
+the last accepted or collected time and the live count. The operation
+index stores deadlines under owner and operation ID. A second index
+orders the same records by expiry. No private keys or commands go to
+etcd. Treat the identifiers, times and access patterns as sensitive.
+
+A claim reads the root, expired entries, operation, device count and
+optional grant in one snapshot. It writes the new record, expiry index
+and root only if the root revision is unchanged. Every change advances
+that revision. Concurrent writers reread on a conflict. Grant use checks
+the issuing record and reserves the use through its original deadline.
+An uncertain write may consume a request without confirming it.
+
+Collection runs before a new reservation and removes at most 32 expired
+records per transaction. The clock floor prevents admission after a
+rollback past a committed update. A large expiry burst can take several
+requests to drain. The same 512 per owner and 65,536 total limits apply.
+The 500 ms budget covers all reads, writes, conflicts and collection for
+one request. All writers for one key contend on its root. Replication
+provides a shared decision and does not multiply write throughput.
+
+Use only a disposable cluster and trusted loopback endpoints. Set
+`PQKNOCK_TEST_ETCD` to a comma-separated list of numeric IP:port pairs
+and run `go test -race -tags=pqmike -run TestSharedClaims -count=1 .`
+with the provider library. This test uses a random namespace. It races
+two clients for one grant and one use, checks expiry, capacity and
+clock rollback, and removes the test namespace.
+
+Trust the cluster and its administrators. No other writer may modify
+this namespace. Configure etcd compaction and monitor its disk quota.
+Use synchronized clocks. An old snapshot, a cloned cluster, key reuse
+after store loss or malicious local edits can invalidate replay safety.
+Retire affected receiver keys after loss or rollback of cluster state.
+Use only isolated test networks. This lab does not configure secure
+member-to-member transport or authenticate a local etcd service.

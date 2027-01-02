@@ -140,6 +140,7 @@ func (s *server) listen(sock *net.UDPConn, log io.Writer) error {
 	}
 	var buf [packetSize + 1]byte
 	disabled := false
+	var lastStoreError time.Time
 	for {
 		n, src, err := sock.ReadFromUDPAddrPort(buf[:])
 		if err != nil {
@@ -157,6 +158,10 @@ func (s *server) listen(sock *net.UDPConn, log io.Writer) error {
 		if err != nil && s.store != nil {
 			// Unknown outcome. Do not retry this datagram or use local state.
 			// A later fresh request can succeed when quorum returns.
+			if time.Since(lastStoreError) >= time.Minute {
+				fmt.Fprintln(os.Stderr, "shared replay decision unavailable:", err)
+				lastStoreError = time.Now()
+			}
 			continue
 		}
 		if err != nil {

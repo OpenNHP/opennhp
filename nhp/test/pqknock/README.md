@@ -452,7 +452,13 @@ Unset `PQKNOCK_ETCD` to run the original local mode with local keys.
 The listener checks the namespace before binding. A startup failure
 can leave the port closed. Keep the host network controls in place.
 After startup, loss of quorum or an uncertain outcome yields no reply.
-A later request can succeed after recovery. An already accepted operation
+A later request can succeed after recovery. The listener reports store
+errors locally at most once per minute. Each authenticated replay still
+requires a store read. A slow store can stall this receiver for up to
+500 ms per decision. A replica rereads its local clock after each snapshot.
+If it still trails the last persisted second, it rejects the request.
+Even small clock offsets can cause drops near a second boundary.
+An already accepted operation
 can still finish. The protocol makes no exactly-once delivery guarantee.
 Local overload limits apply separately to each process.
 

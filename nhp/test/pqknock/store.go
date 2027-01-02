@@ -73,7 +73,8 @@ func state(value []byte) (int64, int64, error) {
 
 // A non-nil grant is a prerequisite for a device use. Return the actual
 // deadline for the caller's final check, or zero for a rejected request.
-func (s *replayStore) claim(id replayID, grant *replayID, issuing bool, now, expiry int64) (int64, error) {
+func (s *replayStore) claim(id replayID, grant *replayID, issuing bool, clock func() int64, expiry int64) (int64, error) {
+	now := clock()
 	if (issuing && grant != nil) || now < 0 || expiry <= now || expiry > 1<<32-1 || expiry-now > lifetime {
 		return 0, nil
 	}
@@ -83,7 +84,7 @@ func (s *replayStore) claim(id replayID, grant *replayID, issuing bool, now, exp
 	index := s.root + "/until/"
 	reads := []etcd.Op{
 		etcd.OpGet(s.root),
-		etcd.OpGet(index, etcd.WithRange(fmt.Sprintf("%s%010d", index, now+1)), etcd.WithLimit(32)),
+		{}, // Expiry range depends on the local clock for this attempt.
 		etcd.OpGet(key),
 		etcd.OpGet(s.root+"/id/"+hex.EncodeToString(id[:16]), etcd.WithPrefix(), etcd.WithCountOnly()),
 	}
@@ -91,6 +92,7 @@ func (s *replayStore) claim(id replayID, grant *replayID, issuing bool, now, exp
 		reads = append(reads, etcd.OpGet(s.record(*grant)))
 	}
 	for {
+		reads[1] = etcd.OpGet(index, etcd.WithRange(fmt.Sprintf("%s%010d", index, now+1)), etcd.WithLimit(32))
 		snapshot, err := s.client.Txn(ctx).Then(reads...).Commit()
 		if err != nil {
 			return 0, err
@@ -101,8 +103,19 @@ func (s *replayStore) claim(id replayID, grant *replayID, issuing bool, now, exp
 			return 0, errors.New("missing replay namespace")
 		}
 		last, count, err := state(root[0].Value)
-		if err != nil || now < last {
+		if err != nil {
 			return 0, err
+		}
+		// A peer can advance the floor while this snapshot is in flight.
+		// Only the local clock may advance our time. Re-read the expiry
+		// range on a second boundary without extending the original timeout.
+		current := clock()
+		if current < now || current < last || current >= expiry {
+			return 0, nil
+		}
+		if current != now {
+			now = current
+			continue
 		}
 		compare := etcd.Compare(etcd.ModRevision(s.root), "=", root[0].ModRevision)
 		expired := results[1].GetResponseRange().Kvs

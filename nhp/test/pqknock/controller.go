@@ -114,7 +114,7 @@ func (s *server) admit(v *verified, now int64) (bool, error) {
 		return s.history.reserve(reservation, now)
 	}
 	issuing := s.check.issuer != nil && v.agent == *s.check.issuer
-	end, err := s.store.claim(replayKey(reservation.agent, reservation.operation), grant, issuing, now, reservation.expiry)
+	end, err := s.store.claim(replayKey(reservation.agent, reservation.operation), grant, issuing, func() int64 { return time.Now().Unix() }, reservation.expiry)
 	if err != nil || end == 0 {
 		return false, err
 	}

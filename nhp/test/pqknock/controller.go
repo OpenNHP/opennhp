@@ -141,24 +141,32 @@ func Fetch(dir, acFile, address, resource, operation string) ([]byte, error) {
 }
 
 func redeemGrant(dir, acFile, address, resource, operation string, mode byte) ([]byte, error) {
+	packet, answer, err := buildProof(dir, acFile, resource, operation, mode)
+	if err != nil {
+		return nil, err
+	}
+	return exchangeResult(address, packet, answer, 2*time.Second)
+}
+
+func buildProof(dir, acFile, resource, operation string, mode byte) ([]byte, *reply, error) {
 	var op [16]byte
 	if len(operation) != 2*len(op) {
-		return nil, errors.New("expected 32 hexadecimal digits")
+		return nil, nil, errors.New("expected 32 hexadecimal digits")
 	}
 	if _, err := hex.Decode(op[:], []byte(operation)); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	peer, err := openLink(dir, agentRole, acFile, acRole)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer peer.clear()
 	cmd, ok := command(labRequest(peer.from, resource), time.Now().Unix()+60)
 	if !ok {
-		return nil, errors.New("invalid access request")
+		return nil, nil, errors.New("invalid access request")
 	}
 	cmd[3] = mode
 	copy(cmd[8:24], op[:])
 	packet, answer := encapsulate(cmd, peer.from, peer.to, peer.ek, peer.shared)
-	return exchangeResult(address, packet, answer, 2*time.Second)
+	return packet, answer, nil
 }

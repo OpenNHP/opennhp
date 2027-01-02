@@ -52,6 +52,7 @@ type server struct {
 	store        *replayStore
 	gateway      *forwarder
 	backend      *resource
+	ports        *portServer
 	grantBuckets map[[16]byte]grantBucket
 }
 
@@ -145,6 +146,12 @@ func (s *server) listen(sock *net.UDPConn, log io.Writer) error {
 		}
 		defer s.backend.work.Wait()
 	}
+	if s.check.mode == stream || s.check.mode == datagram {
+		if s.ports == nil || s.check.issuer == nil {
+			return errors.New("missing private port")
+		}
+		defer s.ports.shutdown()
+	}
 	var buf [packetSize + 1]byte
 	disabled := false
 	var lastStoreError time.Time
@@ -156,8 +163,16 @@ func (s *server) listen(sock *net.UDPConn, log io.Writer) error {
 		if disabled || (s.gateway != nil && len(s.gateway.slots) == cap(s.gateway.slots)) {
 			continue
 		}
+		if s.ports != nil && n == recordSize {
+			s.ports.receive(src, buf[:n])
+			continue
+		}
 		v, verifiedOK := s.check.verify(buf[:n], time.Now().Unix())
 		if !verifiedOK || (s.gateway != nil && s.gateway.full(v.agent)) {
+			continue
+		}
+		openPort := s.ports != nil && v.agent != *s.check.issuer
+		if openPort && s.ports.full(src) {
 			continue
 		}
 		read := s.backend != nil && v.agent != *s.check.issuer
@@ -185,6 +200,10 @@ func (s *server) listen(sock *net.UDPConn, log io.Writer) error {
 		if accepted && time.Now().Unix() < v.expiry {
 			if s.check.mode == access {
 				s.gateway.forward(v, sock, src)
+				continue
+			}
+			if openPort {
+				s.ports.start(sock, src, v)
 				continue
 			}
 			if read {

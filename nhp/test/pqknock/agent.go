@@ -116,22 +116,35 @@ func exchange(address string, p []byte, answer *reply, timeout time.Duration) er
 }
 
 func exchangeResult(address string, p []byte, answer *reply, timeout time.Duration) ([]byte, error) {
-	family, addr, err := endpoint(address)
+	sock, err := dialPeer(address)
 	if err != nil {
 		return nil, err
 	}
-	if len(p) != packetSize {
-		return nil, errors.New("incorrect packet size")
+	defer sock.Close()
+	return exchangeOn(sock, p, answer, timeout)
+}
+
+func dialPeer(address string) (*net.UDPConn, error) {
+	family, addr, err := endpoint(address)
+	if err != nil {
+		return nil, err
 	}
 	sock, err := net.DialUDP(family, nil, addr)
 	if err != nil {
 		return nil, err
 	}
-	defer sock.Close()
 	if err = noFragment(sock, family); err != nil {
+		sock.Close()
 		return nil, err
 	}
-	if err = sock.SetDeadline(time.Now().Add(timeout)); err != nil {
+	return sock, nil
+}
+
+func exchangeOn(sock *net.UDPConn, p []byte, answer *reply, timeout time.Duration) ([]byte, error) {
+	if len(p) != packetSize {
+		return nil, errors.New("incorrect packet size")
+	}
+	if err := sock.SetDeadline(time.Now().Add(timeout)); err != nil {
 		return nil, err
 	}
 	n, err := sock.Write(p)

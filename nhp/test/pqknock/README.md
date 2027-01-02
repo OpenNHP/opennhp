@@ -601,3 +601,22 @@ the record. Each direction may use steps 0 through 65,535 once, in order.
 The application must advance the step only after authentication, close
 on timeout and never retry an uncertain write. The record codec alone
 does not grant access or open any sockets. It has no formal proof.
+
+### Port controller
+
+`ServePort` uses a dedicated controller key, one policy resource and
+one fixed TCP or UDP service on numeric loopback. Use a private host
+or network namespace. Only trusted processes may share this loopback
+interface. They can connect to the backend directly. A different service
+must have a different resource name. Do not change a live binding.
+
+After a device proves ownership of the grant, the controller consumes
+it before sending its ACK. The proof and records must reach the same
+controller from the same UDP endpoint. The controller opens the local
+connection only after the first authenticated record. A repeated
+proof cannot open a second session. An invalid or repeated record gets
+no reply. The receiver allows eight simultaneous sessions. The original
+grant deadline remains in force. A two-second wait for the next record
+ends the session. Losing a record ends the exchange without retry.
+Active sessions use local memory and do not migrate on failover.
+An existing session may continue until its deadline during store loss.

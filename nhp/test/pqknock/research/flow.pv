@@ -1,0 +1,149 @@
+(* Encrypted receipts, grants and redemption. See README for assumptions. *)
+free net: channel.
+type sk.
+type pk.
+type coins.
+fun pub(sk): pk.
+fun static(sk, pk): bitstring.
+equation forall a: sk, b: sk; static(a, pub(b)) = static(b, pub(a)).
+
+(* Any process can encapsulate to any public key. *)
+fun encap(pk, coins): bitstring.
+fun shared(pk, coins): bitstring.
+reduc forall x:sk, r:coins; decap(encap(pub(x),r),x) = shared(pub(x),r).
+
+fun handle(pk): bitstring.
+fun outer(bitstring,pk,bitstring): bitstring.
+fun inner(bitstring,pk,pk,pk,bitstring): bitstring.
+fun seal(bitstring,bitstring,coins): bitstring.
+reduc forall m:bitstring,k:bitstring,n:coins; openSeal(seal(m,k,n),k) = m.
+
+free receipt, access, issue, redeem: bitstring.
+free resource: bitstring [private].
+fun ref(pk,bitstring): bitstring.
+fun grant(pk,bitstring,bitstring): bitstring.
+fun ackKey(bitstring,bitstring,pk,pk,pk,bitstring): bitstring.
+table grants(bitstring,bitstring).
+
+(* Both endpoints derive the response key from the complete packet. *)
+letfun sendBox(a:sk,b:pk,e:pk,m:bitstring) =
+ new r:coins; new n:coins; new v:coins;
+ let c = encap(e,r) in
+ let ss = static(a,b) in
+ let es = shared(e,r) in
+ let box = seal(m,inner(ss,pub(a),b,e,c),n) in
+ let p = (c,seal((handle(pub(a)),box),outer(es,e,c),v)) in
+ (p,ackKey(ss,es,pub(a),b,e,p)).
+
+letfun receive(a:pk,b:sk,e:sk,p:bitstring) =
+ let (c:bitstring,x:bitstring) = p in
+ let es = decap(c,e) in
+ let (=handle(a),box:bitstring) = openSeal(x,outer(es,pub(e),c)) in
+ let ss = static(b,a) in
+ let m = openSeal(box,inner(ss,a,pub(b),pub(e),c)) in
+ (m,ackKey(ss,es,a,pub(b),pub(e),p)).
+
+event request(pk,bitstring,bitstring,bitstring).
+event finished(pk,bitstring,bitstring).
+event accepted(bitstring,bitstring).
+event confirmed(bitstring,bitstring).
+event authorized(bitstring,bitstring).
+event committed(bitstring,bitstring).
+event notified(bitstring,bitstring).
+event presented(pk,bitstring,bitstring).
+event used(pk,bitstring,bitstring).
+
+query p:bitstring,m:bitstring;
+ event(confirmed(p,m)) ==> event(accepted(p,m)).
+query g:bitstring,h:bitstring;
+ event(committed(g,h)) ==> event(authorized(g,h)).
+query g:bitstring,h:bitstring;
+ event(notified(g,h)) ==> event(committed(g,h)).
+query a:pk,o:bitstring,h:bitstring;
+ event(used(a,o,h)) ==> event(presented(a,o,h)) &&
+ event(committed(grant(a,o,h),h)) && event(request(a,access,o,h)).
+query a:pk,o:bitstring,h:bitstring;
+ event(finished(a,o,h)) ==> event(used(a,o,h)).
+query a:pk; attacker(ref(a,resource)).
+(* Positive traces rule out unreachable acceptance or redemption. *)
+query p:bitstring,m:bitstring; event(confirmed(p,(receipt,m))).
+query a:pk,o:bitstring,h:bitstring; event(finished(a,o,h)).
+
+let client(a:sk,b:pk,e:pk,d:pk,f:pk,mode:bitstring) =
+ new op:bitstring;
+ let h = ref(pub(a),resource) in
+ let m = (mode,(op,h)) in
+ let (p:bitstring,k:bitstring) = sendBox(a,b,e,m) in
+ event request(pub(a),mode,op,h);
+ out(net,p);
+ in(net,y:bitstring);
+ if openSeal(y,k) = m then
+ event confirmed(p,m);
+ if mode = access then
+ event notified(grant(pub(a),op,h),h);
+ let u = (redeem,(op,h)) in
+ let (q:bitstring,l:bitstring) = sendBox(a,d,f,u) in
+ event presented(pub(a),op,h);
+ out(net,q);
+ in(net,z:bitstring);
+ if openSeal(z,l) = u then event confirmed(q,u); event finished(pub(a),op,h).
+
+let gateway(a:pk,b:sk,e:sk,i:sk,d:pk,f:pk) =
+ in(net,p:bitstring);
+ let (m:bitstring,k:bitstring) = receive(a,b,e,p) in
+ let (mode:bitstring,(op:bitstring,h:bitstring)) = m in
+ if h = ref(a,resource) then
+ if mode = receipt then (
+   event accepted(p,m); new n:coins; out(net,seal(m,k,n))
+ ) else if mode = access then (
+   let g = grant(a,op,h) in
+   let u = (issue,(g,h)) in
+   let (q:bitstring,l:bitstring) = sendBox(i,d,f,u) in
+   event authorized(g,h);
+   out(net,q);
+   in(net,z:bitstring);
+   if openSeal(z,l) = u then
+   event confirmed(q,u);
+   event accepted(p,m);
+   new n:coins; out(net,seal(m,k,n))
+ ).
+
+let controller(i:pk,d:sk,f:sk,h:bitstring) =
+ in(net,p:bitstring);
+ let (m:bitstring,k:bitstring) = receive(i,d,f,p) in
+ let (=issue,(g:bitstring,=h)) = m in
+ event committed(g,h);
+ insert grants(g,h);
+ event accepted(p,m);
+ new n:coins; out(net,seal(m,k,n)).
+
+let useGrant(a:pk,d:sk,f:sk) =
+ in(net,p:bitstring);
+ let (m:bitstring,k:bitstring) = receive(a,d,f,p) in
+ let (=redeem,(op:bitstring,h:bitstring)) = m in
+ if h = ref(a,resource) then
+ get grants(=grant(a,op,h),=h) in
+ event used(a,op,h);
+ event accepted(p,m);
+ new n:coins; out(net,seal(m,k,n)).
+
+(* A device may try use without receiving a confirmation first. *)
+let attempt(a:sk,d:pk,f:pk) =
+ in(net,op:bitstring);
+ let h = ref(pub(a),resource) in
+ let (p:bitstring,k:bitstring) = sendBox(a,d,f,(redeem,(op,h))) in
+ event presented(pub(a),op,h);
+ out(net,p).
+
+let device(a:sk,b:sk,e:sk,i:sk,d:sk,f:sk) =
+ ((!client(a,pub(b),pub(e),pub(d),pub(f),receipt)) |
+  (!client(a,pub(b),pub(e),pub(d),pub(f),access)) |
+  (!gateway(pub(a),b,e,i,pub(d),pub(f))) |
+  (!controller(pub(i),d,f,ref(pub(a),resource))) |
+  (!attempt(a,pub(d),pub(f))) |
+  (!useGrant(pub(a),d,f))).
+
+process
+ new a:sk; new a2:sk; new b:sk; new e:sk; new i:sk; new d:sk; new f:sk;
+ out(net,(pub(a),pub(a2),pub(b),pub(e),pub(i),pub(d),pub(f)));
+ (device(a,b,e,i,d,f) | device(a2,b,e,i,d,f))

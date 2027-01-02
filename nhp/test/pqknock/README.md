@@ -403,14 +403,33 @@ The v2 store requires fresh receiver keys. Never mix versions or reuse
 a v1 namespace. Publish the new receiver public files on a trusted path.
 Agent keys stay unchanged. A missing shard blocks startup.
 
-Use `-bench BenchmarkContention -benchtime=512x -count=3 -run '^$'`
-with the tagged tests and a disposable cluster. Eight concurrent clients
-write 64 records each. The synthetic device IDs select distinct shards.
-On three etcd 3.6.8 members on one Linux ARM64 host, median throughput
-rose from 634 to 2,366 commits/s and median p95 fell from 33.4 to 5.3 ms.
-The baseline at 250aaa27 used the same harness with the original claim
-method. This measures store commits alone. It excludes packet processing,
-cross-host latency and contention within a single shard.
+Run the following store benchmarks with the provider and an isolated
+cluster. Set `PQKNOCK_TEST_ETCD` as described below.
+
+```sh
+go test -tags=pqmike -run '^$' -bench '^BenchmarkContention$' -benchtime=512x -count=3 .
+go test -tags=pqmike -run '^$' -bench '^BenchmarkSustained$' -benchtime=3600x -count=1 .
+```
+
+Eight writers use distinct device IDs. The short runs use a fixed clock.
+Each writer submits 64 records. The paced run starts eight claims every
+1/6 second on one shard for about 75 seconds. It uses real time and
+60-second records so expiry collection runs during the test. Latency
+excludes pacing. The run fails on any rejection or store error.
+
+Three etcd 3.6.8 members used one Docker volume on one Linux ARM64 host.
+The short rows show the median of three runs for each metric.
+
+| Workload | Commits/s | p95 | p99 |
+| --- | ---: | ---: | ---: |
+| Eight shards, short | 2,544 | 4.63 ms | 5.18 ms |
+| One shard, short | 634 | 31.22 ms | 78.25 ms |
+| One shard, paced at 48/s | 48.09 | 27.63 ms | 32.89 ms |
+
+These results measure only the store. They exclude UDP and cross-host
+latency. The paced rate is an input. It does not establish capacity.
+The earlier comparison with the unsharded store at 250aaa27 measured
+634 versus 2,366 commits/s when the writers used distinct shards.
 
 Use only a disposable cluster and trusted loopback endpoints. Set
 `PQKNOCK_TEST_ETCD` to a comma-separated list of numeric IP:port pairs

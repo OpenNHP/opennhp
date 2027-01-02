@@ -58,19 +58,19 @@ after the controllers report ready.
 
 ```sh
 # Host 2
-pqknock resource ac pin policy 10.78.0.2:39500 demo "$PWD/private/service.sock"
+pqknock resource ac pin policy '10.78.0.2:39500' demo "$PWD/private/service.sock"
 # Host 3
-pqknock resource ac pin policy 10.78.0.3:39500 demo "$PWD/private/service.sock"
+pqknock resource ac pin policy '10.78.0.3:39500' demo "$PWD/private/service.sock"
 # Host 1
-pqknock gateway site policy 10.78.0.1:39600 issuer acpin 10.78.0.2:39500
+pqknock gateway site policy '10.78.0.1:39600' issuer acpin '10.78.0.2:39500'
 # Host 2
-pqknock gateway site policy 10.78.0.2:39600 issuer acpin 10.78.0.3:39500
+pqknock gateway site policy '10.78.0.2:39600' issuer acpin '10.78.0.3:39500'
 ```
 
 On host 4 copy `testdata/check-hosts.sh` into the working directory.
 Run the first command. Then stop just the gateways and controllers,
 replace each IPv4 address with its bracketed IPv6 equivalent and restart
-them. Run the second command. Keep the original keys, policies and cluster.
+them. Keep the single quotes, for example `'[fd78::2]:39500'`. Run the second command. Keep the original keys, policies and cluster.
 
 ```sh
 sh check-hosts.sh 10.78.0.1:39600 10.78.0.2:39600 10.78.0.2:39500 10.78.0.3:39500

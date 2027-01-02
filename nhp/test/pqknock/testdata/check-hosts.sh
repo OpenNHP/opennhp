@@ -14,6 +14,7 @@ silence() {
         echo "unexpected success" >&2
         exit 1
     fi
+    # A local error or an ICMP refusal does not show that the peer stayed silent.
     if [ -s "$tmp/out" ] || ! grep -q 'i/o timeout' "$tmp/err"; then
         echo "expected a timeout without output" >&2
         exit 1

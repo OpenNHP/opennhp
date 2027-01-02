@@ -19,9 +19,14 @@ type acFixture struct {
 
 func labAC(t testing.TB) acFixture {
 	t.Helper()
+	return newLabAC(t, acRole)
+}
+
+func newLabAC(t testing.TB, role string) acFixture {
+	t.Helper()
 	root := t.TempDir()
 	lab := acFixture{filepath.Join(root, "issuer"), filepath.Join(root, "ac"), filepath.Join(root, "phone"), filepath.Join(root, "laptop"), make(policy)}
-	for dir, role := range map[string]string{lab.issuer: issuerRole, lab.ac: acRole, lab.phone: agentRole, lab.laptop: agentRole} {
+	for dir, role := range map[string]string{lab.issuer: issuerRole, lab.ac: role, lab.phone: agentRole, lab.laptop: agentRole} {
 		if err := Keygen(role, dir); err != nil {
 			t.Fatal(err)
 		}
@@ -113,7 +118,7 @@ func TestControllerRestart(t *testing.T) {
 	use.expiry = 1090
 	ac := reopen()
 	grant := verified{agent: *ac.check.issuer, resource: ref, operation: grantID(use.agent, use.operation, use.resource), expiry: 1060}
-	if !ac.permitted(&grant, 1000) {
+	if _, ok := ac.plan(&grant, 1000); !ok {
 		t.Fatal("grant denied")
 	}
 	accepted, err := ac.history.reserve(grant, 1000)
@@ -122,7 +127,9 @@ func TestControllerRestart(t *testing.T) {
 		t.Fatal("grant not recorded", err)
 	}
 	ac = reopen()
-	if ac.permitted(&use, 1060) || !ac.permitted(&use, 1001) || use.expiry != grant.expiry {
+	_, expired := ac.plan(&use, 1060)
+	_, valid := ac.plan(&use, 1001)
+	if expired || !valid || use.expiry != grant.expiry {
 		t.Fatal("wrong grant lifetime")
 	}
 	accepted, err = ac.history.reserve(use, 1001)
@@ -155,7 +162,8 @@ func TestGrantBudgets(t *testing.T) {
 	admit := func(ref [16]byte, i int) bool {
 		v := verified{agent: issuer, resource: ref, expiry: 1060}
 		binary.BigEndian.PutUint64(v.operation[:8], uint64(i))
-		return ac.permitted(&v, 1000) && ac.history.insert(replayKey(v.agent, v.operation), 1000, v.expiry)
+		_, ok := ac.plan(&v, 1000)
+		return ok && ac.history.insert(replayKey(v.agent, v.operation), 1000, v.expiry)
 	}
 	for i := range deviceLimit {
 		if !admit(phone, i) {
@@ -171,7 +179,9 @@ func TestGrantBudgets(t *testing.T) {
 		t.Fatal("missing legacy grant")
 	}
 	retry := verified{agent: issuer, operation: id, resource: laptop, expiry: 1060}
-	if ac.permitted(&retry, 1001) || !ac.permitted(&use, 1001) {
+	_, duplicate := ac.plan(&retry, 1001)
+	_, valid := ac.plan(&use, 1001)
+	if duplicate || !valid {
 		t.Fatal("prior grant lost on upgrade")
 	}
 }

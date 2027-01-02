@@ -4,6 +4,7 @@ package pqknock
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -14,6 +15,16 @@ import (
 // Use a fixed iteration count. Automatic calibration can exhaust a device's
 // live operation budget before its first command expires.
 func BenchmarkUDP(b *testing.B) {
+	benchmarkFlows(b, acRole, serverRole)
+}
+
+func BenchmarkReplicas(b *testing.B) {
+	testMembers(b)
+	b.Setenv("PQKNOCK_ETCD", os.Getenv("PQKNOCK_TEST_ETCD"))
+	benchmarkFlows(b, "replica-ac", "replica-server")
+}
+
+func benchmarkFlows(b *testing.B, acKind, serverKind string) {
 	for _, mode := range []byte{receipt, access} {
 		name := "receipt"
 		if mode == access {
@@ -25,9 +36,9 @@ func BenchmarkUDP(b *testing.B) {
 				if b.N > deviceLimit {
 					b.Skip("run with -benchtime=256x")
 				}
-				lab := labAC(b)
+				lab := newLabAC(b, acKind)
 				dir := filepath.Join(b.TempDir(), "gateway")
-				if err := Keygen(serverRole, dir); err != nil {
+				if err := Keygen(serverKind, dir); err != nil {
 					b.Fatal(err)
 				}
 				measureUDP(b, lab, dir, mode, clients)

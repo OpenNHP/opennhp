@@ -47,7 +47,7 @@ func main() {
 			fmt.Println("controller confirmed one use")
 		}
 	default:
-		fmt.Fprintln(os.Stderr, `usage: pqknock keygen agent|server|ac|issuer NEW_DIR
+		fmt.Fprintln(os.Stderr, `usage: pqknock keygen agent|server|ac|issuer|replica-server|replica-ac NEW_DIR
        pqknock knock|knock-ack|request AGENT_DIR SERVER_PUBLIC IP:PORT RESOURCE
        pqknock serve SERVER_DIR AGENT_PUBLIC IP:PORT RESOURCE
        pqknock serve-policy|serve-ack SERVER_DIR POLICY IP:PORT

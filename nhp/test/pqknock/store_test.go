@@ -34,7 +34,11 @@ func testMembers(t testing.TB) []string {
 	if address == "" {
 		t.Skip("set PQKNOCK_TEST_ETCD to isolated loopback etcd members")
 	}
-	return strings.Split(address, ",")
+	peers := strings.Split(address, ",")
+	if peers[0] == peers[len(peers)-1] {
+		t.Fatal("supply at least two distinct etcd endpoints")
+	}
+	return peers
 }
 
 func TestSharedClaims(t *testing.T) {
@@ -51,7 +55,7 @@ func TestSharedClaims(t *testing.T) {
 	}
 	a, b := connect(peers[0]), connect(peers[len(peers)-1])
 	grant, use := replayID{1}, replayID{2}
-	if end, err := a.claim(grant, nil, 100, 160); err == nil || end != 0 {
+	if end, err := a.claim(grant, nil, true, 100, 160); err == nil || end != 0 {
 		t.Fatal("initialized during admission")
 	}
 	if err := a.initialize(); err != nil {
@@ -69,7 +73,7 @@ func TestSharedClaims(t *testing.T) {
 	}
 	expect := func(s *replayStore, id replayID, required *replayID, now, expiry, want int64) {
 		t.Helper()
-		got, err := s.claim(id, required, now, expiry)
+		got, err := s.claim(id, required, id == grant, now, expiry)
 		if err != nil || got != want {
 			t.Fatalf("deadline %d, want %d: %v", got, want, err)
 		}
@@ -82,7 +86,7 @@ func TestSharedClaims(t *testing.T) {
 		for i := range cap(out) {
 			store := []*replayStore{a, b}[i%2]
 			wg.Go(func() {
-				got, err := store.claim(id, required, 100, expiry)
+				got, err := store.claim(id, required, id == grant, 100, expiry)
 				if err != nil {
 					t.Error(err)
 				}
@@ -107,6 +111,7 @@ func TestSharedClaims(t *testing.T) {
 	race(grant, nil, 160)
 	expect(b, use, &grant, 100, 159, 0)
 	race(use, &grant, 170)
+	expect(a, replayID{6}, &use, 100, 170, 0)
 	fresh := connect(peers[0])
 	expect(fresh, use, &grant, 105, 170, 0)
 	for i := range 35 {
@@ -123,4 +128,12 @@ func TestSharedClaims(t *testing.T) {
 	expect(b, replayID{9, 18: 1}, nil, 160, 220, 0)
 	expect(b, replayID{10}, nil, 160, 220, 220)
 	expect(a, replayID{9, 18: 1}, nil, 220, 280, 280)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if _, err := a.client.Put(ctx, a.root+"/until/0000000221/bad", "invalid"); err != nil {
+		t.Fatal(err)
+	}
+	if end, err := b.claim(replayID{7}, nil, false, 222, 280); err == nil || end != 0 {
+		t.Fatal("accepted corrupt expiry index")
+	}
 }

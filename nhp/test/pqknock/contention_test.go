@@ -15,6 +15,21 @@ import (
 )
 
 func BenchmarkContention(b *testing.B) {
+	for _, tc := range []struct {
+		name   string
+		stride byte
+	}{{"spread", 1}, {"singleShard", shardCount}} {
+		b.Run(tc.name, func(b *testing.B) { benchmarkWriters(b, tc.stride, 0) })
+	}
+}
+
+// Use -benchtime=3600x for 75 seconds at 48 claims/s. This spans the
+// 60-second expiry window and stays below both owner and shard limits.
+func BenchmarkSustained(b *testing.B) {
+	benchmarkWriters(b, shardCount, time.Second/6)
+}
+
+func benchmarkWriters(b *testing.B, stride byte, interval time.Duration) {
 	peers := testMembers(b)
 	var key publicKey
 	rand.Read(key[:])
@@ -43,17 +58,25 @@ func BenchmarkContention(b *testing.B) {
 	samples := make([]time.Duration, b.N)
 	var group sync.WaitGroup
 	b.ResetTimer()
+	epoch := time.Now()
 	for i, s := range writers {
 		group.Go(func() {
 			var owner locator
-			owner[0] = byte(i)
+			owner[0] = byte(i) * stride
+			shard := s.forDevice(owner)
 			for j := i; j < b.N; j += len(writers) {
 				var op [16]byte
 				binary.BigEndian.PutUint64(op[:], uint64(j))
+				clock := func() int64 { return 100 }
+				if interval > 0 {
+					time.Sleep(time.Until(epoch.Add(time.Duration(j/len(writers)) * interval)))
+					clock = func() int64 { return time.Now().Unix() }
+				}
+				expiry := clock() + 60
 				start := time.Now()
-				end, e := s.forDevice(owner).claim(replayKey(owner, op), nil, false, func() int64 { return 100 }, 160)
+				end, e := shard.claim(replayKey(owner, op), nil, false, clock, expiry)
 				samples[j] = time.Since(start)
-				if e != nil || end != 160 {
+				if e != nil || end != expiry {
 					b.Errorf("writer %d got %d %v", i, end, e)
 					return
 				}
@@ -67,5 +90,6 @@ func BenchmarkContention(b *testing.B) {
 	}
 	slices.Sort(samples)
 	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "commits/s")
+	b.ReportMetric(float64(samples[(99*b.N-1)/100].Nanoseconds())/1000, "p99-us")
 	b.ReportMetric(float64(samples[(95*b.N-1)/100].Nanoseconds())/1000, "p95-us")
 }

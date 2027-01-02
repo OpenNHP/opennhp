@@ -334,3 +334,36 @@ local acceptances, no UDP replies and no ICMP errors in the capture windows.
 IPv6 neighbor discovery remained visible. These measurements cover the
 running lab service. They do not establish Internet path behavior,
 resistance to traffic analysis or silence of other infrastructure.
+### Throughput on loopback
+
+Run `PQKNOCK_BENCH=1 sh test-mike.sh /path/to/mike_c`. This runs the
+race tests first and then these benchmarks without instrumentation.
+
+```sh
+go test -tags=pqmike -run '^$' -bench BenchmarkUDP -benchtime=256x -count=3 .
+go test -tags=pqmike -run '^$' -bench BenchmarkOpenLink -benchtime=32x -count=3 .
+```
+
+Each run has a fresh directory. Keep the fixed count below the device
+limit. Each worker waits for completion before sending another request.
+Four workers use one agent key. The receipt run times one knock through
+its verified ACK. The grant-and-use run includes a knock, AC submission
+and a separate authenticated use, including three journal syncs and all
+ACKs. Each iteration makes new sockets and fresh ciphertext. An error
+fails the benchmark. Report elapsed throughput and individual flow latency.
+Link setup and key generation are outside the UDP timer. OpenLink measures
+file reads, validation and static agreement separately.
+
+Median completed flows per second in three short ARM64 runs with the
+local journal on one Apple M5 Max host follow. Docker shares the host.
+
+| Platform | Receipt, one worker | Receipt, four | Grant and use, one | Grant and use, four |
+| --- | ---: | ---: | ---: | ---: |
+| macOS | 247 | 238 | 61 | 78 |
+| Linux Docker | 313 | 301 | 142 | 77 |
+
+Opening one link averaged about 17–18 ms. A fresh CLI invocation pays
+this cost for each peer. Docker storage varied widely. For example, its
+single-worker grant runs ranged from 71 to 395 flows/s. Do not use these
+short runs to predict sustained capacity, network latency or real disk
+durability. The replay limits still apply across the full expiry window.

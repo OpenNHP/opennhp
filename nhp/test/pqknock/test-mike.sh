@@ -63,6 +63,10 @@ export CGO_ENABLED=1
 export LIBRARY_PATH="$tmp/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
 go vet -tags=pqmike ./...
 go test -run . -count=1 -race -tags=pqmike -v ./...
+if [ "${PQKNOCK_BENCH:-}" = 1 ]; then
+    go test -tags=pqmike -run '^$' -bench BenchmarkUDP -benchtime=256x -count=3 .
+    go test -tags=pqmike -run '^$' -bench BenchmarkOpenLink -benchtime=32x -count=3 .
+fi
 if [ -n "$out" ]; then
     go build -tags=pqmike -o "$tmp/pqknock" ./cmd/pqknock
     mkdir -m 700 "$out"

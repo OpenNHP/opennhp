@@ -49,6 +49,7 @@ type server struct {
 	check        verifier
 	shared       map[publicKey]*secret
 	history      *journal
+	store        *replayStore
 	gateway      *forwarder
 	grantBuckets map[[16]byte]locator
 }
@@ -60,7 +61,11 @@ func (s *server) close() {
 	for _, ss := range s.shared {
 		clear(ss[:])
 	}
-	s.history.close()
+	if s.store != nil {
+		s.store.client.Close()
+	} else {
+		s.history.close()
+	}
 }
 
 func preparePolicy(dir string, rules policy) (*server, error) {
@@ -71,21 +76,38 @@ func prepareRole(dir, role string, rules policy) (*server, error) {
 	if len(rules) == 0 {
 		return nil, errors.New("empty policy")
 	}
-	self, kem, err := localKey(dir, role)
+	// A distinct private-file checksum prevents accidental mode changes.
+	address, replica := os.LookupEnv("PQKNOCK_ETCD")
+	file := "private"
+	if replica {
+		file = replicaFile
+	}
+	self, kem, err := readPair(dir, role, file)
 	if err != nil {
 		return nil, err
 	}
 	defer clear(self.private[:])
-	home, err := os.OpenRoot(dir)
-	if err != nil {
-		return nil, err
+	s := &server{shared: make(map[publicKey]*secret, len(rules))}
+	if replica {
+		s.store, err = connectStore(address, self.public)
+		if err != nil {
+			return nil, err
+		}
+		if err = s.store.ready(); err != nil {
+			s.close()
+			return nil, err
+		}
+	} else {
+		home, e := os.OpenRoot(dir)
+		if e != nil {
+			return nil, e
+		}
+		defer home.Close()
+		s.history, err = openJournal(home, self.public)
+		if err != nil {
+			return nil, err
+		}
 	}
-	defer home.Close()
-	history, err := openJournal(home, self.public)
-	if err != nil {
-		return nil, err
-	}
-	s := &server{history: history, shared: make(map[publicKey]*secret, len(rules))}
 	// Precompute once per device, even for a device with many resources.
 	for _, peer := range rules {
 		ss, ok := self.exchange(peer.key)
@@ -118,6 +140,7 @@ func (s *server) listen(sock *net.UDPConn, log io.Writer) error {
 	}
 	var buf [packetSize + 1]byte
 	disabled := false
+	var lastStoreError time.Time
 	for {
 		n, src, err := sock.ReadFromUDPAddrPort(buf[:])
 		if err != nil {
@@ -131,10 +154,16 @@ func (s *server) listen(sock *net.UDPConn, log io.Writer) error {
 			continue
 		}
 		now := time.Now().Unix()
-		if s.check.issuer != nil && !s.permitted(&v, now) {
+		accepted, err := s.admit(&v, now)
+		if err != nil && s.store != nil {
+			// Unknown outcome. Do not retry this datagram or use local state.
+			// A later fresh request can succeed when quorum returns.
+			if time.Since(lastStoreError) >= time.Minute {
+				fmt.Fprintln(os.Stderr, "shared replay decision unavailable:", err)
+				lastStoreError = time.Now()
+			}
 			continue
 		}
-		accepted, err := s.history.reserve(v, now)
 		if err != nil {
 			// Keep the port bound. Closing it could produce ICMP errors.
 			disabled = true

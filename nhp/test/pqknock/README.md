@@ -86,7 +86,8 @@ rates.
 Checksums detect partial records and accidental corruption. They cannot
 detect an older, intact snapshot or protect against local modification.
 Cloning the directory, restoring backups or sharing a key across replicas
-requires another replay design. This experiment has no distributed store.
+is unsafe with local journals. Use fresh receiver keys and the
+[shared store](#shared-replay-store) for the replica experiment.
 
 ## Optional MIKE and UDP test
 
@@ -315,8 +316,9 @@ drops excess traffic silently and waits up to 750 ms per AC reply.
 A denied or lost AC reply leaves the original request reserved. A
 timeout at either hop can leave an unused grant until expiry. Even if
 only the agent times out, it has no confirmed operation ID. There
-are no automatic retries. The ACK and AC flows have no formal proof
-or independent cryptographic review.
+are no automatic retries. The [symbolic study](https://github.com/OpenNHP/opennhp/pull/2015)
+checks ACK and AC correspondences under idealized assumptions. It does
+not cover the implementation or replace independent review.
 
 ### Measured boundary for silent mode
 
@@ -345,8 +347,8 @@ go test -tags=pqmike -run '^$' -bench BenchmarkUDP -benchtime=256x -count=3 .
 go test -tags=pqmike -run '^$' -bench BenchmarkOpenLink -benchtime=32x -count=3 .
 ```
 
-Each run has a fresh directory. Keep the fixed count below the device
-limit. Each worker waits for completion before sending another request.
+Each run has a fresh directory. Keep the fixed count at most 512 even with multiple workers.
+Automatic calibration can exceed the limit and skip the run. Each worker waits for completion before sending another request.
 Each worker uses its own agent key for both peers. The receipt run times one knock through
 its verified ACK. The grant-and-use run includes a knock, AC submission
 and a separate authenticated use, including three journal syncs and all
@@ -395,7 +397,8 @@ provides a shared decision and does not multiply write throughput.
 
 Use only a disposable cluster and trusted loopback endpoints. Set
 `PQKNOCK_TEST_ETCD` to a comma-separated list of numeric IP:port pairs
-and run `go test -race -tags=pqmike -run TestSharedClaims -count=1 .`
+with distinct first and last members. Run
+`go test -race -tags=pqmike -run TestSharedClaims -count=1 .`
 with the provider library. This test uses a random namespace. It races
 two clients for one grant and one use, checks expiry, capacity and
 clock rollback, and removes the test namespace.
@@ -407,3 +410,71 @@ after store loss or malicious local edits can invalidate replay safety.
 Retire affected receiver keys after loss or rollback of cluster state.
 Use only isolated test networks. This lab does not configure secure
 member-to-member transport or authenticate a local etcd service.
+
+### Run the gateway and AC as replicas
+
+Use a disposable, trusted etcd cluster. Each process uses one or more
+loopback member addresses on its host. Use the same cluster for all
+replicas. Keep the endpoints private. Do not publish a plaintext port.
+The example assumes three local members on distinct ports. Generate new
+receiver keys once. Reuse the agent and issuer from the preceding example.
+
+```sh
+export PQKNOCK_ETCD=127.0.0.1:12379,127.0.0.1:22379,127.0.0.1:32379
+"$lab" keygen replica-server "$work/site-r"
+"$lab" keygen replica-ac "$work/ac-r"
+```
+
+Run each command below in a separate terminal with that same environment.
+Start the controllers first.
+
+```sh
+"$lab" controller "$work/ac-r" "$work/issuer/public" "$work/ac-policy" 127.0.0.1:39501
+"$lab" controller "$work/ac-r" "$work/issuer/public" "$work/ac-policy" 127.0.0.1:39502
+"$lab" gateway "$work/site-r" "$work/policy" 127.0.0.1:39601 "$work/issuer" "$work/ac-r/public" 127.0.0.1:39501
+"$lab" gateway "$work/site-r" "$work/policy" 127.0.0.1:39602 "$work/issuer" "$work/ac-r/public" 127.0.0.1:39502
+```
+
+Submit to gateway 1 and use the grant on controller 2. A second use
+on either controller must time out.
+
+```sh
+op=$("$lab" request "$work/agent" "$work/site-r/public" 127.0.0.1:39601 demo) &&
+  "$lab" use "$work/agent" "$work/ac-r/public" 127.0.0.1:39502 demo "$op"
+```
+
+The same receiver public file works on all its replicas. Protect each
+receiver private key and keep all policy snapshots consistent. Use fresh
+keys for the replica deployment. The `replica-private` file has a distinct
+checksum. Missing configuration cannot silently open a local journal.
+Unset `PQKNOCK_ETCD` to run the original local mode with local keys.
+
+The listener checks the namespace before binding. A startup failure
+can leave the port closed. Keep the host network controls in place.
+After startup, loss of quorum or an uncertain outcome yields no reply.
+A later request can succeed after recovery. The listener reports store
+errors locally at most once per minute. Each authenticated replay still
+requires a store read. A slow store can stall this receiver for up to
+500 ms per decision. A replica rereads its local clock after each snapshot.
+If it still trails the last persisted second, it rejects the request.
+Even small clock offsets can cause drops near a second boundary.
+An already accepted operation
+can still finish. The protocol makes no exactly-once delivery guarantee.
+Local overload limits apply separately to each process.
+
+For integration tests, unset `PQKNOCK_ETCD` and set `PQKNOCK_TEST_ETCD`
+to the member list. The test and benchmark use fresh keys and leave
+temporary namespaces in the disposable cluster. Run with the provider
+library as above.
+
+```sh
+go test -race -tags=pqmike -count=1 -run 'TestReplicaAdmission|TestSharedClaims' .
+go test -tags=pqmike -run '^$' -bench BenchmarkReplicas -benchtime=256x -count=3 .
+```
+
+In the three-member Linux ARM64 lab on one host, the median one-worker
+rate was 433 receipts/s and 155 complete grant-and-use flows/s. Four
+workers reached 477 and 180 respectively. The median four-worker p95
+for grant and use was 33 ms. These short runs use one active gateway
+and one active AC. They exclude initial static key agreement and do
+not measure geographic replication.

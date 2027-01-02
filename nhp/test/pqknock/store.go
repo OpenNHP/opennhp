@@ -33,6 +33,7 @@ func connectStore(address string, key publicKey) (*replayStore, error) {
 		if err != nil || !ap.Addr().IsLoopback() || ap.Port() == 0 || ap.Addr().Zone() != "" {
 			return nil, errors.New("expected numeric loopback etcd endpoints")
 		}
+		// The local lab member is trusted. Never send this over a remote plaintext link.
 		endpoints = append(endpoints, "http://"+ap.String())
 	}
 	c, err := etcd.New(etcd.Config{Endpoints: endpoints, DialTimeout: storeTimeout})
@@ -72,8 +73,9 @@ func state(value []byte) (int64, int64, error) {
 
 // A non-nil grant is a prerequisite for a device use. Return the actual
 // deadline for the caller's final check, or zero for a rejected request.
-func (s *replayStore) claim(id replayID, grant *replayID, now, expiry int64) (int64, error) {
-	if now < 0 || expiry <= now || expiry > 1<<32-1 || expiry-now > lifetime {
+func (s *replayStore) claim(id replayID, grant *replayID, issuing bool, clock func() int64, expiry int64) (int64, error) {
+	now := clock()
+	if (issuing && grant != nil) || now < 0 || expiry <= now || expiry > 1<<32-1 || expiry-now > lifetime {
 		return 0, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
@@ -82,7 +84,7 @@ func (s *replayStore) claim(id replayID, grant *replayID, now, expiry int64) (in
 	index := s.root + "/until/"
 	reads := []etcd.Op{
 		etcd.OpGet(s.root),
-		etcd.OpGet(index, etcd.WithRange(fmt.Sprintf("%s%010d", index, now+1)), etcd.WithLimit(32)),
+		{}, // Expiry range depends on the local clock for this attempt.
 		etcd.OpGet(key),
 		etcd.OpGet(s.root+"/id/"+hex.EncodeToString(id[:16]), etcd.WithPrefix(), etcd.WithCountOnly()),
 	}
@@ -90,6 +92,7 @@ func (s *replayStore) claim(id replayID, grant *replayID, now, expiry int64) (in
 		reads = append(reads, etcd.OpGet(s.record(*grant)))
 	}
 	for {
+		reads[1] = etcd.OpGet(index, etcd.WithRange(fmt.Sprintf("%s%010d", index, now+1)), etcd.WithLimit(32))
 		snapshot, err := s.client.Txn(ctx).Then(reads...).Commit()
 		if err != nil {
 			return 0, err
@@ -100,8 +103,19 @@ func (s *replayStore) claim(id replayID, grant *replayID, now, expiry int64) (in
 			return 0, errors.New("missing replay namespace")
 		}
 		last, count, err := state(root[0].Value)
-		if err != nil || now < last {
+		if err != nil {
 			return 0, err
+		}
+		// A peer can advance the floor while this snapshot is in flight.
+		// Only the local clock may advance our time. Re-read the expiry
+		// range on a second boundary without extending the original timeout.
+		current := clock()
+		if current < now || current < last || current >= expiry {
+			return 0, nil
+		}
+		if current != now {
+			now = current
+			continue
 		}
 		compare := etcd.Compare(etcd.ModRevision(s.root), "=", root[0].ModRevision)
 		expired := results[1].GetResponseRange().Kvs
@@ -114,7 +128,7 @@ func (s *replayStore) claim(id replayID, grant *replayID, now, expiry int64) (in
 			writes := []etcd.Op{etcd.OpPut(s.root, fmt.Sprintf("%d/%d", now, count-int64(len(expired))))}
 			for _, kv := range expired {
 				var old replayID
-				if len(kv.Value) != len(old) {
+				if len(kv.Value) != len(old) || !strings.HasSuffix(string(kv.Key), fmt.Sprintf("/%x", kv.Value)) {
 					return 0, errors.New("invalid expiry index")
 				}
 				copy(old[:], kv.Value)
@@ -134,14 +148,22 @@ func (s *replayStore) claim(id replayID, grant *replayID, now, expiry int64) (in
 			if len(found) != 1 {
 				return 0, nil
 			}
-			end, err = strconv.ParseInt(string(found[0].Value), 10, 64)
+			value, isGrant := strings.CutPrefix(string(found[0].Value), "grant/")
+			if !isGrant {
+				return 0, nil
+			}
+			end, err = strconv.ParseInt(value, 10, 64)
 			if err != nil || end <= now || end > expiry {
 				return 0, err
 			}
 		}
+		value := strconv.FormatInt(end, 10)
+		if issuing {
+			value = "grant/" + value
+		}
 		r, err := s.client.Txn(ctx).If(compare).Then(
 			etcd.OpPut(s.root, fmt.Sprintf("%d/%d", now, count+1)),
-			etcd.OpPut(key, strconv.FormatInt(end, 10)),
+			etcd.OpPut(key, value),
 			etcd.OpPut(fmt.Sprintf("%s%010d/%x", index, end, id), string(id[:])),
 		).Commit()
 		if err != nil {
@@ -151,4 +173,18 @@ func (s *replayStore) claim(id replayID, grant *replayID, now, expiry int64) (in
 			return end, nil
 		}
 	}
+}
+
+func (s *replayStore) ready() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	r, err := s.client.Get(ctx, s.root)
+	if err != nil {
+		return err
+	}
+	if len(r.Kvs) != 1 {
+		return errors.New("missing replay namespace")
+	}
+	_, _, err = state(r.Kvs[0].Value)
+	return err
 }

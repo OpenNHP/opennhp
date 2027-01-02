@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"golang.org/x/sys/unix"
 )
@@ -21,10 +22,16 @@ const (
 	serverRole = "server"
 )
 
+const replicaFile = "replica-private"
+
 // Keygen creates a new lab directory. Never replace a key or reset a journal.
 func Keygen(role, dir string) error {
+	replica := role == "replica-server" || role == "replica-ac"
+	if replica {
+		role = strings.TrimPrefix(role, "replica-")
+	}
 	if role != agentRole && role != serverRole && role != issuerRole && role != acRole {
-		return errors.New("expected agent, server, issuer or ac")
+		return errors.New("expected agent, server, issuer, ac, replica-server or replica-ac")
 	}
 	var pair mikePair
 	defer clear(pair.private[:])
@@ -57,18 +64,29 @@ func Keygen(role, dir string) error {
 	defer func() {
 		if !complete {
 			// Remove only files created in our fresh directory. Never recurse.
-			for _, name := range []string{"private", "public", "journal"} {
+			for _, name := range []string{"private", replicaFile, "public", "journal"} {
 				_ = root.Remove(name)
 			}
 			_ = os.Remove(dir)
 		}
 	}()
-	if role == serverRole || role == acRole {
+	privateFile := "private"
+	if replica {
+		store, e := connectStore(os.Getenv("PQKNOCK_ETCD"), pair.public)
+		if e != nil {
+			return e
+		}
+		defer store.client.Close()
+		if e = store.initialize(); e != nil {
+			return e
+		}
+		privateFile = replicaFile
+	} else if role == serverRole || role == acRole {
 		if err = root.WriteFile("journal", journalHeader(pair.public), 0600); err != nil {
 			return err
 		}
 	}
-	if err = saveKey(root, role, "private", priv); err != nil {
+	if err = saveKey(root, role, privateFile, priv); err != nil {
 		return err
 	}
 	if err = saveKey(root, role, "public", pub); err != nil {
@@ -96,7 +114,7 @@ func readKey(path, role, name string, size int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || (name == "private" && info.Mode().Perm()&0077 != 0) {
+	if !info.Mode().IsRegular() || (name != "public" && info.Mode().Perm()&0077 != 0) {
 		return nil, errors.New("expected regular key file with owner-only private access")
 	}
 	buf, err := io.ReadAll(io.LimitReader(f, int64(size+sha512.Size384+1)))
@@ -108,12 +126,16 @@ func readKey(path, role, name string, size int) ([]byte, error) {
 }
 
 func localKey(dir, role string) (*mikePair, *mlkem.DecapsulationKey768, error) {
+	return readPair(dir, role, "private")
+}
+
+func readPair(dir, role, name string) (*mikePair, *mlkem.DecapsulationKey768, error) {
 	p := new(mikePair)
 	size := len(p.public) + len(p.private)
 	if role == serverRole || role == acRole {
 		size += mlkem.SeedSize
 	}
-	raw, err := readKey(filepath.Join(dir, "private"), role, "private", size)
+	raw, err := readKey(filepath.Join(dir, name), role, name, size)
 	if err != nil {
 		return nil, nil, err
 	}

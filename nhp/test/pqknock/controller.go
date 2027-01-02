@@ -68,34 +68,58 @@ func grantID(device locator, op, ref [16]byte) [16]byte {
 	return [16]byte(digest([]byte(suite+"grant"), device[:], op[:], ref[:])[:16])
 }
 
-// A durable issuer record is the grant. A separate durable device
-// reservation consumes it. Both decisions occur on the single writer.
-func (s *server) permitted(v *verified, now int64) bool {
+// Plan the replay key only after authentication. For use, a replica
+// must check the grant in the same snapshot as the reservation.
+func (s *server) plan(v *verified, now int64) (*replayID, bool) {
+	if s.check.issuer == nil {
+		return nil, true
+	}
 	issuer := *s.check.issuer
 	bucket, ok := s.grantBuckets[v.resource]
 	if !ok {
-		return false
+		return nil, false
 	}
 	if v.agent == issuer {
-		// Earlier lab builds used a single issuer bucket. Never admit
-		// a live duplicate during an upgrade.
-		if s.history.seen[replayKey(issuer, v.operation)] > now {
-			return false
+		// Old local grants remain live for at most one expiry window.
+		if s.history != nil && s.history.seen[replayKey(issuer, v.operation)] > now {
+			return nil, false
 		}
-		v.agent = bucket // Reservation only. The authenticated reply is unchanged.
-		return true
+		v.agent = bucket
+		return nil, true
 	}
 	id := grantID(v.agent, v.operation, v.resource)
-	end := s.history.seen[replayKey(bucket, id)]
+	grant := replayKey(bucket, id)
+	if s.store != nil {
+		return &grant, true
+	}
+	end := s.history.seen[grant]
 	if end == 0 {
 		end = s.history.seen[replayKey(issuer, id)]
 	}
 	if end <= now || v.expiry < end {
-		return false
+		return nil, false
 	}
-	// Keep the redemption marker through the entire remaining grant.
 	v.expiry = end
-	return true
+	return nil, true
+}
+
+func (s *server) admit(v *verified, now int64) (bool, error) {
+	reservation := *v
+	grant, ok := s.plan(&reservation, now)
+	if !ok {
+		return false, nil
+	}
+	if s.store == nil {
+		v.expiry = reservation.expiry
+		return s.history.reserve(reservation, now)
+	}
+	issuing := s.check.issuer != nil && v.agent == *s.check.issuer
+	end, err := s.store.claim(replayKey(reservation.agent, reservation.operation), grant, issuing, func() int64 { return time.Now().Unix() }, reservation.expiry)
+	if err != nil || end == 0 {
+		return false, err
+	}
+	v.expiry = end
+	return true, nil
 }
 
 // Use proves possession of the same agent key for a separate protected

@@ -51,6 +51,7 @@ type server struct {
 	history      *journal
 	store        *replayStore
 	gateway      *forwarder
+	backend      *resource
 	grantBuckets map[[16]byte]grantBucket
 }
 
@@ -138,6 +139,12 @@ func (s *server) listen(sock *net.UDPConn, log io.Writer) error {
 		}
 		defer s.gateway.work.Wait()
 	}
+	if s.check.mode == fetch {
+		if s.backend == nil || s.check.issuer == nil {
+			return errors.New("missing private resource")
+		}
+		defer s.backend.work.Wait()
+	}
 	var buf [packetSize + 1]byte
 	disabled := false
 	var lastStoreError time.Time
@@ -151,6 +158,10 @@ func (s *server) listen(sock *net.UDPConn, log io.Writer) error {
 		}
 		v, verifiedOK := s.check.verify(buf[:n], time.Now().Unix())
 		if !verifiedOK || (s.gateway != nil && s.gateway.full(v.agent)) {
+			continue
+		}
+		read := s.backend != nil && v.agent != *s.check.issuer
+		if read && len(s.backend.slots) == cap(s.backend.slots) {
 			continue
 		}
 		now := time.Now().Unix()
@@ -174,6 +185,10 @@ func (s *server) listen(sock *net.UDPConn, log io.Writer) error {
 		if accepted && time.Now().Unix() < v.expiry {
 			if s.check.mode == access {
 				s.gateway.forward(v, sock, src)
+				continue
+			}
+			if read {
+				s.backend.dispatch(v, sock, src)
 				continue
 			}
 			if _, err = fmt.Fprintln(log, "accepted"); err != nil {
